@@ -34,8 +34,5 @@ baudrate: 460800
 #####-----EtherCAT 共享内存云台参数（与 heavy_robot.yaml 保持一致）-----#####
 ethercat:
   shm_name: "/heavy_robot_vision"
-  yaw_mode: "cascade"
-  pitch_offset_rad: -0.17
-  pitch_sign: 1.0
   default_bullet_speed: 23.0
   stale_timeout_ms: 500

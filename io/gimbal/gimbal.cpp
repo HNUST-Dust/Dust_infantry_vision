@@ -55,19 +55,6 @@ GimbalConfig GimbalConfig::parse(const tools::YamlConfig & yaml)
     config.transport = GimbalTransport::ethercat;
     const auto ethercat = yaml.section("ethercat");
     config.ethercat.shm_name = ethercat.get<std::string>("shm_name", config.ethercat.shm_name);
-    const auto yaw_mode = ethercat.get<std::string>("yaw_mode", "cascade");
-    if (yaw_mode == "cascade") {
-      config.ethercat.yaw_mode = EthercatYawMode::cascade;
-    } else if (yaw_mode == "encoder") {
-      config.ethercat.yaw_mode = EthercatYawMode::encoder;
-    } else {
-      ethercat.fail("yaw_mode", "must be cascade or encoder");
-    }
-    config.ethercat.pitch_offset_rad =
-      ethercat.get("pitch_offset_rad", config.ethercat.pitch_offset_rad);
-    config.ethercat.pitch_sign = ethercat.get("pitch_sign", config.ethercat.pitch_sign);
-    if (config.ethercat.pitch_sign != 1.0F && config.ethercat.pitch_sign != -1.0F)
-      ethercat.fail("pitch_sign", "must be 1.0 or -1.0");
     config.ethercat.default_bullet_speed =
       ethercat.get("default_bullet_speed", config.ethercat.default_bullet_speed);
     if (!(config.ethercat.default_bullet_speed > 0.0F))
@@ -249,9 +236,9 @@ void Gimbal::publish_ethercat_relative(bool control, bool fire, float delta_yaw,
     cmd.yaw = static_cast<float>(wrap_rad(delta_yaw));
     cmd.yaw_vel = std::isfinite(yaw_vel) ? yaw_vel : 0.0F;
     cmd.yaw_acc = std::isfinite(yaw_acc) ? yaw_acc : 0.0F;
-    cmd.pitch = ethercat_config_.pitch_sign * delta_pitch;
-    cmd.pitch_vel = std::isfinite(pitch_vel) ? ethercat_config_.pitch_sign * pitch_vel : 0.0F;
-    cmd.pitch_acc = std::isfinite(pitch_acc) ? ethercat_config_.pitch_sign * pitch_acc : 0.0F;
+    cmd.pitch = delta_pitch;
+    cmd.pitch_vel = std::isfinite(pitch_vel) ? pitch_vel : 0.0F;
+    cmd.pitch_acc = std::isfinite(pitch_acc) ? pitch_acc : 0.0F;
   }
 
   std::lock_guard<std::mutex> lock(ethercat_mailbox_mutex_);
@@ -623,8 +610,6 @@ void Gimbal::ethercat_read_thread()
       {
         std::lock_guard<std::mutex> lock(mutex_);
         feedback_valid_ = false;
-        ethercat_yaw_encoder_valid_ = false;
-        ethercat_pitch_mech_valid_ = false;
         external_rates_ = tools::AngleRateEstimator{};
       }
       last_seq = 0U;

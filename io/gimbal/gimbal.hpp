@@ -106,18 +106,9 @@ enum class GimbalTransport
   ethercat
 };
 
-enum class EthercatYawMode
-{
-  cascade,
-  encoder
-};
-
 struct EthercatConfig
 {
   std::string shm_name = "/heavy_robot_vision";
-  EthercatYawMode yaw_mode = EthercatYawMode::cascade;
-  float pitch_offset_rad = -0.17F;
-  float pitch_sign = 1.0F;
   float default_bullet_speed = 23.0F;
   int stale_timeout_ms = 500;
 };
@@ -187,10 +178,6 @@ private:
   bool feedback_valid_ = false;
   bool external_feedback_ = false;
   tools::AngleRateEstimator external_rates_;
-  float ethercat_yaw_encoder_ = 0.0F;
-  bool ethercat_yaw_encoder_valid_ = false;
-  float ethercat_pitch_mech_ = 0.0F;
-  bool ethercat_pitch_mech_valid_ = false;
   std::atomic<uint64_t> write_failure_count_{0};
   tools::QuaternionBuffer orientations_{1000};
 

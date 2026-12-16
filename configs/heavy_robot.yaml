@@ -21,8 +21,15 @@ runtime:
 classify_model: assets/tiny_resnet.onnx
 inference_backend: openvino # openvino / tensorrt；切换时同时修改模型路径和颜色顺序
 yolov5_model_path: assets/yolov5.xml
-cuda_device: 0
+# TensorRT 配置：将 inference_backend 改为 tensorrt，并替换上面的模型路径。
+# yolov5_model_path: assets/0526.engine # 需在本机生成，并以 -DENABLE_TENSORRT=ON 编译
+# yolov5_color_order: [blue, red, gray, purple] # 0526 模型；切回 yolov5.xml 时删除此项
+cuda_device: 0 # TensorRT 使用的 CUDA 设备编号
+# 以下 device / performance_mode 仅用于 OpenVINO。
+# CPU is the stable real-time default when GNOME shares the Intel iGPU.
+# Set to GPU only in headless mode or with a dedicated GPU.
 device: GPU
+# Number of reusable OpenVINO requests kept in flight by YOLO and MultiThreadDetector.
 infer_request_buffer_num: 1
 performance_mode: LATENCY # THROUGHPUT / LATENCY
 min_confidence: 0.8
@@ -63,25 +70,25 @@ armor_association:
     point_sigma_px: 8.0
     angle_prior_rad: 0.15
 
-#####-----planner 瞄准/弹道参数-----#####
+#####-----planner 瞄准/弹道参数（原 aimer，2026-10-03 并入）-----#####
 yaw_offset: 4.0   # degree，向左为正
 pitch_offset: 7.5 # degree，向上为正
-gap_preaim_enabled: true
+gap_preaim_enabled: true # 空窗来板边界预瞄；预瞄仅控制，不发弹
 comming_angle: 50 # degree
 leaving_angle: 40 # degree
 decision_speed: 7.5 # rad/s
-launch_delay_time: 0.15 # s
+launch_delay_time: 0.15 # s 从规划时刻到弹丸出膛的额外延迟补偿，不含弹丸飞行时间
 
-#####-----planner 开火参数-----#####
-first_tolerance: 3
-first_tolerance_high_speed: 6
-second_tolerance: 2
-second_tolerance_high_speed: 3
-fire_directional_tolerance_enabled: true
-fire_lag_tolerance_ratio: 0.5
-fire_direction_min_yaw_rate: 0.03
-judge_distance: 2
-auto_fire: true
+#####-----planner 开火参数（原 shooter，2026-10-03 并入）-----#####
+first_tolerance: 3 # 近距离低速射击容差，degree
+first_tolerance_high_speed: 6 # 近距离高速射击容差，degree
+second_tolerance: 2 # 远距离低速射击容差，degree
+second_tolerance_high_speed: 3 # 远距离高速射击容差，degree
+fire_directional_tolerance_enabled: true # 同板预测 yaw 方向：后侧收紧、前侧保留基础额度
+fire_lag_tolerance_ratio: 0.5 # 后侧 yaw 容差 / 基础容差；方向未知时两侧均收紧
+fire_direction_min_yaw_rate: 0.03 # rad/s，可信局部运动低于此值按静止对称窗口处理
+judge_distance: 2 # 距离判断阈值
+auto_fire: true # 是否由自瞄控制射击
 
 camera_name: "hikrobot"
 exposure_ms: 4.0
@@ -90,6 +97,9 @@ frame_rate: 250
 vid_pid: "2bdf:0001"
 camera_upside_down: true # 相机倒置安装时设为 true（图像旋转 180°，内外参需在同一设置下重新标定）
 
+#  1  0  0
+#  0  1  0
+#  0  0  1
 gimbal_frame: "zyx_neg_x" # zxy_neg_y (-Y前,+X左,+Z上,Z-X-Y) | zyx_neg_x (-X前,+Y右,+Z上,Z-Y-X)
 R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
@@ -101,37 +111,37 @@ distort_coeffs: [-0.067452509798187316, 0.1297688792657625, 0.000627202481057698
 R_camera2gimbal: [0.077376446482302796, 0.083572914070583829, -0.99349305662572307, 0.99609480481623081, -0.04897876368879972, 0.073458971716406515, -0.042520881315965965, -0.99529726651953965, -0.087036348216397608]
 t_camera2gimbal: [-0.10470016990122133, 0.0025920219541877908, -0.071881134463656987]
 
-#####-----EtherCAT 共享内存云台参数-----#####
-gimbal_transport: "ethercat"
+#####-----gimbal参数-----#####
+gimbal_transport: "ethercat"      # "serial" | "ethercat"
+com_port: "/dev/gimbal"           # 仅 serial 使用
+baudrate: 460800                  # 仅 serial 使用
 ethercat:
   shm_name: "/heavy_robot_vision" # 与对端 EtherCAT 控制进程一致的 POSIX 共享内存名称
-  yaw_mode: "cascade"             # cascade (IMU 世界系) | encoder (电机多圈角)
-  pitch_offset_rad: -0.17         # 与控制端 pitch 编码器零点偏置一致
-  pitch_sign: 1.0                 # 俯仰方向符号 (+1.0 / -1.0)
-  default_bullet_speed: 23.0      # 协议未携带弹速时的默认值 (m/s)
+  default_bullet_speed: 16.0      # 协议未携带弹速时的默认值 (m/s)
   stale_timeout_ms: 500           # 断流超时后自动重新打开共享内存
 
 #####-----Foxglove-----#####
+# 仅当 runtime.foxglove 为 true 时生效：启用开关在 runtime 段，监听与编码参数在这里
 foxglove:
-  host: "127.0.0.1"
-  port: 8766
-  data_port: 0
-  fps: 30
-  scale: 0.5
-  sched: auto
-  jpeg_quality: 40
+  host: "127.0.0.1"   # 监听地址
+  port: 8766          # 图像端口；data_port 为 0 时同时承载遥测
+  data_port: 0        # 非 0 时遥测走独立端口，与图像互不抢占带宽
+  fps: 30             # 图像发布帧率上限，超出的帧直接丢弃、不排队
+  scale: 0.5          # 发布前缩放系数 (0,1]
+  sched: auto         # 发布线程降级让出 CPU 给推理 (auto/off)
+  jpeg_quality: 40    # JPEG 质量 (1-100)
 
 #####-----planner TinyMPC-----#####
-mpc_mode: reference_smoothing # EtherCAT 位置目标控制推荐 reference_smoothing
-fire_thresh: 0.02
-fire_thresh_high_speed: 0.04
+mpc_mode: reference_smoothing # measured_state / reference_smoothing (position-only MCU)
+fire_thresh: 0.02 # rad，|目标转速| <= decision_speed 时的 MPC 跟踪误差阈值
+fire_thresh_high_speed: 0.04 # rad，|目标转速| > decision_speed 时的 MPC 跟踪误差阈值
 
 max_yaw_acc: 55
 mpc_cost_yaw:
-  scales: [0.1, 1.0, 10.0]
+  scales: [0.1, 1.0, 10.0] # rad, rad/s, rad/s²
   weights: [15.0, 0.05, 0.175]
 
 max_pitch_acc: 50
 mpc_cost_pitch:
-  scales: [0.1, 1.0, 10.0]
+  scales: [0.1, 1.0, 10.0] # rad, rad/s, rad/s²
   weights: [15.0, 0.05, 0.2]

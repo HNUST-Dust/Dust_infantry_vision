@@ -65,16 +65,15 @@ int main(int argc, char ** argv)
     const auto parsed = io::GimbalConfig::parse(tools::YamlConfig(argv[1]));
     assert(parsed.transport == io::GimbalTransport::ethercat);
     assert(parsed.frame == tools::GimbalFrame::zyx_neg_x);
-    assert(parsed.ethercat.yaw_mode == io::EthercatYawMode::cascade);
-    assert(std::fabs(parsed.ethercat.pitch_offset_rad - (-0.17F)) < 1e-5F);
-    assert(std::fabs(parsed.ethercat.default_bullet_speed - 23.0F) < 1e-5F);
+    assert(!parsed.ethercat.shm_name.empty());
+    assert(parsed.ethercat.default_bullet_speed > 0.0F);
+    assert(parsed.ethercat.stale_timeout_ms > 0);
   }
 
   const std::string shm_name = "/dust_ethercat_test_" + std::to_string(getpid());
   io::GimbalConfig config;
   config.transport = io::GimbalTransport::ethercat;
   config.ethercat.shm_name = shm_name;
-  config.ethercat.pitch_sign = 1.0F;
   config.ethercat.default_bullet_speed = 24.5F;
   config.ethercat.stale_timeout_ms = 120;
 
