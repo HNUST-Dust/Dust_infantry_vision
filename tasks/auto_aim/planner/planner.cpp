@@ -79,6 +79,7 @@ const char * to_string(PlanStatus status)
 PlannerConfig PlannerConfig::parse(const tools::YamlConfig & yaml)
 {
   PlannerConfig config;
+  config.gimbal_frame = tools::parse_gimbal_frame(yaml);
   const auto mode = yaml.get<std::string>("mpc_mode", "measured_state");
   if (mode == "reference_smoothing")
     config.mpc_mode = MpcMode::reference_smoothing;
@@ -126,7 +127,8 @@ PlannerConfig PlannerConfig::parse(const tools::YamlConfig & yaml)
   if (!std::isfinite(config.launch_delay_time) || config.launch_delay_time < 0)
     yaml.fail("launch_delay_time", "must be finite and nonnegative");
   YAML::Node replay_config;
-  for (const auto * key : {"mpc_mode",
+  for (const auto * key : {"gimbal_frame",
+                           "mpc_mode",
                            "yaw_offset",
                            "pitch_offset",
                            "fire_thresh",
@@ -174,6 +176,7 @@ Planner::Planner(const PlannerConfig & config)
     : planner_config_yaml_(config.replay_yaml), yaw_solver_(config.yaw), pitch_solver_(config.pitch)
 {
   mpc_mode_ = config.mpc_mode;
+  gimbal_frame_ = config.gimbal_frame;
   yaw_offset_ = config.yaw_offset;
   pitch_offset_ = config.pitch_offset;
   fire_thresh_ = config.fire_thresh;
@@ -348,9 +351,8 @@ Planner::solve_xyza(const Eigen::Vector4d & xyza, double bullet_speed,
     return std::nullopt;
 
   // 先在世界系求出包含重力补偿的发射方向，再变换到当前云台系。
-  // 云台的关节轴为 Z(yaw)-X(pitch)-Y(roll)，其默认瞄准方向是 -Y：
-  //   dir_g = Rz(yaw) Rx(pitch) (-Y)
-  // 因此 pitch 必须从变换后的方向分解，不能直接把世界系弹道仰角当作 X 轴角度。
+  // 根据 gimbal_frame 约定（zxy_neg_y: -Y 前 / Z-X-Y，或 zyx_neg_x: -X 前 / Z-Y-X）
+  // 从变换后的方向分解本地 (azim, pitch)，不能直接把世界系弹道仰角当作关节俯仰角。
   const Eigen::Vector2d horizontal = xyz.head<2>();
   const double cos_pitch = std::cos(bullet_traj.pitch);
   const Eigen::Vector3d ballistic_dir_world{horizontal.x() / dist * cos_pitch,
@@ -358,20 +360,22 @@ Planner::solve_xyza(const Eigen::Vector4d & xyza, double bullet_speed,
                                             std::sin(bullet_traj.pitch)};
   const Eigen::Vector3d ballistic_dir_gimbal = R_gimbal2world.transpose() * ballistic_dir_world;
 
-  // 云台 -Y 为零 yaw，绕 X 轴正方向抬头为负（与控制帧约定一致）。
-  const double azim = std::atan2(ballistic_dir_gimbal.x(), -ballistic_dir_gimbal.y());
-  const double pitch = std::atan2(-ballistic_dir_gimbal.z(),
-                                  std::hypot(ballistic_dir_gimbal.x(), ballistic_dir_gimbal.y()));
+  // 按配置的云台坐标系约定将发射方向分解为本地 (azim, pitch)，再叠加上下/左右偏置。
+  const auto local_yp = tools::direction_to_gimbal_yp(ballistic_dir_gimbal, gimbal_frame_);
+  const double azim = local_yp[0];
+  const double pitch = local_yp[1];
 
   AimSolution solution;
   solution.fly_time = bullet_traj.fly_time;
   // Preserve the calibrated local offset as a direction, then express it in absolute joint angles.
   const Eigen::Vector3d corrected =
-    R_gimbal2world * (Eigen::AngleAxisd(azim + yaw_offset_, Eigen::Vector3d::UnitZ()) *
-                      Eigen::AngleAxisd(pitch - pitch_offset_, Eigen::Vector3d::UnitX()) *
-                      Eigen::Vector3d(0.0, -1.0, 0.0));
-  solution.yaw = std::atan2(corrected.x(), -corrected.y());
-  solution.pitch = std::atan2(-corrected.z(), std::hypot(corrected.x(), corrected.y()));
+    R_gimbal2world * tools::gimbal_yp_to_direction(
+                       azim + yaw_offset_,
+                       pitch + tools::gimbal_pitch_offset_sign(gimbal_frame_) * pitch_offset_,
+                       gimbal_frame_);
+  const auto abs_yp = tools::direction_to_gimbal_yp(corrected, gimbal_frame_);
+  solution.yaw = abs_yp[0];
+  solution.pitch = abs_yp[1];
   return solution;
 }
 
@@ -677,7 +681,7 @@ Plan Planner::plan_at(std::optional<Target> target, std::chrono::steady_clock::t
   if ((rotation.transpose() * rotation - Eigen::Matrix3d::Identity()).norm() > 1e-5 ||
       std::abs(rotation.determinant() - 1.0) > 1e-5)
     return fail(PlanStatus::rotation_invalid);
-  const auto angles = tools::eulers(rotation, 2, 0, 1);
+  const auto angles = tools::gimbal_eulers(rotation, gimbal_frame_);
   if (std::abs(std::remainder(angles[0] - state.yaw, 2 * M_PI)) > 1e-4 ||
       std::abs(angles[1] - state.pitch) > 1e-4)
     return fail(PlanStatus::state_frame_mismatch);
@@ -693,10 +697,8 @@ Plan Planner::plan_at(std::optional<Target> target, std::chrono::steady_clock::t
   initial.yaw = std::remainder(initial.yaw, 2 * M_PI);
   initial.timestamp = now;
   // Keep the sampled roll while propagating the two measured joint coordinates.
-  initial.R_gimbal2world = (Eigen::AngleAxisd(initial.yaw, Eigen::Vector3d::UnitZ()) *
-                            Eigen::AngleAxisd(initial.pitch, Eigen::Vector3d::UnitX()) *
-                            Eigen::AngleAxisd(angles[2], Eigen::Vector3d::UnitY()))
-                             .toRotationMatrix();
+  initial.R_gimbal2world =
+    tools::gimbal_rotation(initial.yaw, initial.pitch, angles[2], gimbal_frame_);
   result.initial_state = initial;
   if (!std::isfinite(bullet_speed) || bullet_speed < 10 || bullet_speed > 25)
     bullet_speed = 23;

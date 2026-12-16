@@ -9,9 +9,13 @@
 #include "tools/math/math_tools.hpp"
 #include "tools/diagnostics/plotter.hpp"
 
-const std::string keys = "{help h usage ? |                        | 输出命令行参数说明}"
-                         "{f              |                        | 是否开火}"
-                         "{@config-path   | configs/standard3.yaml | 位置参数，yaml配置文件路径 }";
+const std::string keys =
+  "{help h usage ? |                        | 输出命令行参数说明}"
+  "{f              |                        | 是否开火（串口模式）}"
+  "{c control      |                        | EtherCAT 模式下启用控制输出（默认只读）}"
+  "{yaw_delta      | 0.0                    | EtherCAT 控制模式下相对初始 yaw 的偏移（rad）}"
+  "{pitch_delta    | 0.0                    | EtherCAT 控制模式下相对初始 pitch 的偏移（rad）}"
+  "{@config-path   | configs/standard3.yaml | 位置参数，yaml配置文件路径 }";
 
 using namespace std::chrono_literals;
 
@@ -19,6 +23,9 @@ int main(int argc, char * argv[])
 {
   cv::CommandLineParser cli(argc, argv, keys);
   auto test_fire = cli.get<bool>("f");
+  auto ethercat_control = cli.get<bool>("control");
+  auto yaw_delta = cli.get<float>("yaw_delta");
+  auto pitch_delta = cli.get<float>("pitch_delta");
   auto config_path = cli.get<std::string>(0);
   if (cli.has("help") || config_path.empty()) {
     cli.printMessage();
@@ -29,10 +36,20 @@ int main(int argc, char * argv[])
   tools::Plotter plotter;
 
   io::Gimbal gimbal(config_path);
+  const bool ethercat_mode = gimbal.is_ethercat();
+  if (ethercat_mode) {
+    tools::logger()->info(
+      "[gimbal_test] EtherCAT mode: control={}, yaw_delta={:.3f} rad, pitch_delta={:.3f} rad",
+      ethercat_control, yaw_delta, pitch_delta);
+  }
 
   auto t0 = std::chrono::steady_clock::now();
+  auto last_log = t0 - 1s;
   auto last_mode = gimbal.mode();
   uint16_t last_bullet_count = 0;
+  bool base_latched = false;
+  float base_yaw = 0.0F;
+  float base_pitch = 0.0F;
 
   auto fire = false;
   auto fire_count = 0;
@@ -48,13 +65,23 @@ int main(int argc, char * argv[])
     }
 
     auto t = std::chrono::steady_clock::now();
-    auto state = gimbal.state();
+    auto feedback = gimbal.feedback();
+    auto state = feedback.state;
     auto orientation = gimbal.orientation_at(t);
-    if (!orientation) {
-      gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+    if (!orientation || (ethercat_mode && !feedback.valid)) {
+      if (ethercat_mode) {
+        gimbal.send(false, false, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F);
+        if (tools::delta_time(t, last_log) >= 1.0) {
+          tools::logger()->info("[gimbal_test] Waiting for EtherCAT IMU quaternion...");
+          last_log = t;
+        }
+        std::this_thread::sleep_for(9ms);
+      } else {
+        gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+      }
       continue;
     }
-    auto ypr = tools::eulers(orientation->q, 2, 0, 1);
+    auto ypr = tools::gimbal_eulers(orientation->q, gimbal.frame());
 
     auto fired = state.bullet_count < last_bullet_count;
     last_bullet_count = state.bullet_count;
@@ -77,7 +104,29 @@ int main(int argc, char * argv[])
     }
     fire_count++;
 
-    gimbal.send(true, test_fire && fire, 1, 0, 0, 0, 0, 0);
+    if (ethercat_mode) {
+      if (!base_latched) {
+        base_yaw = state.yaw;
+        base_pitch = state.pitch;
+        base_latched = true;
+      }
+      const float target_yaw = base_yaw + yaw_delta;
+      const float target_pitch = base_pitch + pitch_delta;
+      const float rel_yaw =
+        static_cast<float>(tools::limit_rad(static_cast<double>(target_yaw) - state.yaw));
+      const float rel_pitch = target_pitch - state.pitch;
+      gimbal.send(ethercat_control, false, rel_yaw, 0.0F, 0.0F, rel_pitch, 0.0F, 0.0F);
+      if (tools::delta_time(t, last_log) >= 1.0) {
+        tools::logger()->info(
+          "[gimbal_test] yaw={:.4f} rad, pitch={:.4f} rad, vyaw={:.3f}, vpitch={:.3f}, "
+          "control={}, target=({:.4f}, {:.4f}), delta=({:.4f}, {:.4f})",
+          state.yaw, state.pitch, state.yaw_vel, state.pitch_vel, ethercat_control, target_yaw,
+          target_pitch, rel_yaw, rel_pitch);
+        last_log = t;
+      }
+    } else {
+      gimbal.send(true, test_fire && fire, 1, 0, 0, 0, 0, 0);
+    }
 
     nlohmann::json data;
     data["q_yaw"] = ypr[0];
@@ -96,7 +145,10 @@ int main(int argc, char * argv[])
     std::this_thread::sleep_for(9ms);
   }
 
-  gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+  if (ethercat_mode)
+    gimbal.send(false, false, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F);
+  else
+    gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
 
   return 0;
 }

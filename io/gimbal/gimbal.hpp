@@ -5,14 +5,16 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
-#include <optional>
 
 #include "serial/serial.h"
 #include "tools/estimation/angle_rate_estimator.hpp"
 #include "tools/estimation/quaternion_buffer.hpp"
+#include "tools/math/gimbal_frame.hpp"
 
 namespace tools
 {
@@ -21,6 +23,10 @@ class YamlConfig;
 
 namespace io
 {
+namespace ethercat
+{
+class Mailbox;
+}
 struct __attribute__((packed)) GimbalToVision
 {
   uint8_t head[2] = {'S', 'P'};
@@ -94,12 +100,37 @@ struct GimbalFeedback
   }
 };
 
+enum class GimbalTransport
+{
+  serial,
+  ethercat
+};
+
+enum class EthercatYawMode
+{
+  cascade,
+  encoder
+};
+
+struct EthercatConfig
+{
+  std::string shm_name = "/heavy_robot_vision";
+  EthercatYawMode yaw_mode = EthercatYawMode::cascade;
+  float pitch_offset_rad = -0.17F;
+  float pitch_sign = 1.0F;
+  float default_bullet_speed = 23.0F;
+  int stale_timeout_ms = 500;
+};
+
 struct GimbalConfig
 {
+  GimbalTransport transport = GimbalTransport::serial;
+  tools::GimbalFrame frame = tools::GimbalFrame::zxy_neg_y;
   std::string com_port;
   uint32_t baudrate = 460800;
   bool skip_crc = false;
   bool simulate = false;
+  EthercatConfig ethercat;
 
   static GimbalConfig parse(const tools::YamlConfig & yaml);
 };
@@ -120,16 +151,25 @@ public:
   std::string str(GimbalMode mode) const;
   // Returns no sample if the image timestamp cannot be bracketed by valid telemetry.
   std::optional<tools::QuaternionSample> orientation_at(std::chrono::steady_clock::time_point t);
+  bool uses_absolute_target() const;
+  bool is_ethercat() const;
+  tools::GimbalFrame frame() const;
 
   void send(bool control, bool fire, float yaw, float yaw_vel, float yaw_acc, float pitch,
             float pitch_vel, float pitch_acc, uint8_t camera_flag);
   void send(bool control, bool fire, float yaw, float yaw_vel, float yaw_acc, float pitch,
             float pitch_vel, float pitch_acc);
+  void send_absolute(bool control, bool fire, float absolute_yaw, float absolute_pitch);
 
   void send(io::VisionToGimbal VisionToGimbal);
 
 private:
+  GimbalTransport transport_ = GimbalTransport::serial;
+  tools::GimbalFrame frame_ = tools::GimbalFrame::zxy_neg_y;
+  EthercatConfig ethercat_config_{};
   serial::Serial serial_;
+  mutable std::mutex ethercat_mailbox_mutex_;
+  std::unique_ptr<ethercat::Mailbox> ethercat_mailbox_;
 
   std::thread thread_;
   std::atomic<bool> quit_ = false;
@@ -147,12 +187,20 @@ private:
   bool feedback_valid_ = false;
   bool external_feedback_ = false;
   tools::AngleRateEstimator external_rates_;
+  float ethercat_yaw_encoder_ = 0.0F;
+  bool ethercat_yaw_encoder_valid_ = false;
+  float ethercat_pitch_mech_ = 0.0F;
+  bool ethercat_pitch_mech_valid_ = false;
   std::atomic<uint64_t> write_failure_count_{0};
   tools::QuaternionBuffer orientations_{1000};
 
   bool read(uint8_t * buffer, size_t size);
   bool write_tx_data();
+  void publish_ethercat_relative(bool control, bool fire, float delta_yaw, float yaw_vel,
+                                 float yaw_acc, float delta_pitch, float pitch_vel,
+                                 float pitch_acc);
   void read_thread();
+  void ethercat_read_thread();
   void reconnect();
 };
 

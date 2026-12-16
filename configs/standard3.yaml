@@ -33,7 +33,7 @@ device: GPU
 infer_request_buffer_num: 2
 performance_mode: THROUGHPUT # THROUGHPUT / LATENCY
 min_confidence: 0.8
-use_traditional: false
+use_traditional: true
 
 dynamic_roi:
   enabled: true
@@ -95,10 +95,12 @@ exposure_ms: 2.0
 gain: 16.9
 frame_rate: 250
 vid_pid: "2bdf:0001"
+camera_upside_down: false # 相机倒置安装时设为 true（图像旋转 180°，内外参需在同一设置下重新标定）
 
 #  1  0  0
 #  0  1  0
 #  0  0  1
+gimbal_frame: "zxy_neg_y" # zxy_neg_y (-Y前,+X左,+Z上,Z-X-Y) | zyx_neg_x (-X前,+Y右,+Z上,Z-Y-X)
 R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 # 重投影误差: 0.0595px
@@ -110,8 +112,16 @@ R_camera2gimbal: [-0.99153817901037278, -0.034980202117288653, 0.125013699347821
 t_camera2gimbal: [0.10267747996289879, -0.11839733724650914, 0.033797580181542899]
 
 #####-----gimbal参数-----#####
+gimbal_transport: "serial"        # "serial" | "ethercat"
 com_port: "/dev/gimbal"
 baudrate: 460800
+ethercat:
+  shm_name: "/heavy_robot_vision" # 与对端 EtherCAT 控制进程一致的 POSIX 共享内存名称
+  yaw_mode: "cascade"             # cascade (IMU 世界系) | encoder (电机多圈角)
+  pitch_offset_rad: -0.17         # 与控制端 pitch 编码器零点偏置一致
+  pitch_sign: 1.0                 # 俯仰方向符号 (+1.0 / -1.0)
+  default_bullet_speed: 23.0      # 协议未携带弹速时的默认值 (m/s)
+  stale_timeout_ms: 500           # 断流超时后自动重新打开共享内存
 
 #####-----Foxglove-----#####
 # 仅当 runtime.foxglove 为 true 时生效：启用开关在 runtime 段，监听与编码参数在这里

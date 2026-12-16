@@ -22,6 +22,10 @@ if(BUILD_TESTING)
     add_regression(gimbal_protocol gimbal_protocol_test gimbal/gimbal_protocol_test.cpp offline)
     target_link_libraries(gimbal_protocol_test PRIVATE gimbal_io tools)
 
+    add_regression(gimbal_ethercat gimbal_ethercat_test gimbal/gimbal_ethercat_test.cpp offline
+      ${PROJECT_SOURCE_DIR}/configs/heavy_robot.yaml)
+    target_link_libraries(gimbal_ethercat_test PRIVATE gimbal_io tools)
+
     add_regression(planner_reference planner_reference_test planner/planner_reference_test.cpp offline)
     target_link_libraries(planner_reference_test PRIVATE tools_core)
 

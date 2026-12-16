@@ -1,38 +1,108 @@
 #include "gimbal.hpp"
 #include "frame_parser.hpp"
 
-#include "tools/protocol/crc.hpp"
+#include "io/ethercat/mailbox.hpp"
 #include "tools/diagnostics/logger.hpp"
 #include "tools/math/math_tools.hpp"
+#include "tools/protocol/crc.hpp"
 #include "tools/runtime/yaml_config.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
 
 namespace io
 {
-GimbalConfig GimbalConfig::parse(const tools::YamlConfig & yaml)
+namespace
+{
+
+GimbalConfig make_simulated_config(const std::string & config_path)
 {
   GimbalConfig config;
-  config.com_port = yaml.get<std::string>("com_port");
-  config.baudrate = yaml.get("baudrate", config.baudrate);
-  config.skip_crc = yaml.get("skip_gimbal_crc", config.skip_crc);
+  config.simulate = true;
+  if (!config_path.empty() && std::filesystem::is_regular_file(config_path))
+    config.frame = tools::parse_gimbal_frame(tools::YamlConfig(config_path));
   return config;
 }
 
+double wrap_rad(double angle)
+{
+  return std::atan2(std::sin(angle), std::cos(angle));
+}
+
+std::int64_t steady_now_ns()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+           std::chrono::steady_clock::now().time_since_epoch())
+    .count();
+}
+
+}  // namespace
+
+GimbalConfig GimbalConfig::parse(const tools::YamlConfig & yaml)
+{
+  GimbalConfig config;
+  config.frame = tools::parse_gimbal_frame(yaml);
+  const auto transport = yaml.get<std::string>("gimbal_transport", "serial");
+  if (transport == "serial") {
+    config.transport = GimbalTransport::serial;
+    config.com_port = yaml.get<std::string>("com_port");
+    config.baudrate = yaml.get("baudrate", config.baudrate);
+    config.skip_crc = yaml.get("skip_gimbal_crc", config.skip_crc);
+    return config;
+  }
+  if (transport == "ethercat") {
+    config.transport = GimbalTransport::ethercat;
+    const auto ethercat = yaml.section("ethercat");
+    config.ethercat.shm_name = ethercat.get<std::string>("shm_name", config.ethercat.shm_name);
+    const auto yaw_mode = ethercat.get<std::string>("yaw_mode", "cascade");
+    if (yaw_mode == "cascade") {
+      config.ethercat.yaw_mode = EthercatYawMode::cascade;
+    } else if (yaw_mode == "encoder") {
+      config.ethercat.yaw_mode = EthercatYawMode::encoder;
+    } else {
+      ethercat.fail("yaw_mode", "must be cascade or encoder");
+    }
+    config.ethercat.pitch_offset_rad =
+      ethercat.get("pitch_offset_rad", config.ethercat.pitch_offset_rad);
+    config.ethercat.pitch_sign = ethercat.get("pitch_sign", config.ethercat.pitch_sign);
+    if (config.ethercat.pitch_sign != 1.0F && config.ethercat.pitch_sign != -1.0F)
+      ethercat.fail("pitch_sign", "must be 1.0 or -1.0");
+    config.ethercat.default_bullet_speed =
+      ethercat.get("default_bullet_speed", config.ethercat.default_bullet_speed);
+    if (!(config.ethercat.default_bullet_speed > 0.0F))
+      ethercat.fail("default_bullet_speed", "must be positive");
+    config.ethercat.stale_timeout_ms =
+      ethercat.get("stale_timeout_ms", config.ethercat.stale_timeout_ms);
+    if (config.ethercat.stale_timeout_ms <= 0)
+      ethercat.fail("stale_timeout_ms", "must be positive");
+    return config;
+  }
+  yaml.fail("gimbal_transport", "must be serial or ethercat");
+}
+
 Gimbal::Gimbal(const std::string & config_path, bool simulate)
-    : Gimbal(simulate ? GimbalConfig{"", 460800, false, true}
+    : Gimbal(simulate ? make_simulated_config(config_path)
                       : GimbalConfig::parse(tools::YamlConfig(config_path)))
 {
 }
 
-Gimbal::Gimbal(const GimbalConfig & config) : simulate_(config.simulate)
+Gimbal::Gimbal(const GimbalConfig & config)
+    : transport_(config.transport), frame_(config.frame), ethercat_config_(config.ethercat),
+      simulate_(config.simulate)
 {
   if (simulate_) {
     state_.bullet_speed = 23.0F;
     feedback_timestamp_ = std::chrono::steady_clock::now();
     feedback_valid_ = true;
     tools::logger()->warn("[Gimbal] Using simulated feedback and serial output.");
+    return;
+  }
+
+  if (transport_ == GimbalTransport::ethercat) {
+    state_.bullet_speed = ethercat_config_.default_bullet_speed;
+    tools::logger()->info("[Gimbal] Using EtherCAT shared memory {}", ethercat_config_.shm_name);
+    thread_ = std::thread(&Gimbal::ethercat_read_thread, this);
     return;
   }
 
@@ -69,8 +139,12 @@ Gimbal::~Gimbal()
   orientations_.close();
   if (thread_.joinable())
     thread_.join();
-  if (!simulate_)
+  if (!simulate_ && transport_ == GimbalTransport::serial)
     serial_.close();
+  if (transport_ == GimbalTransport::ethercat) {
+    std::lock_guard<std::mutex> lock(ethercat_mailbox_mutex_);
+    ethercat_mailbox_.reset();
+  }
 }
 
 GimbalMode Gimbal::mode() const
@@ -100,7 +174,8 @@ GimbalFeedback Gimbal::feedback() const
           at,
           feedback_sequence_,
           feedback_valid_,
-          !simulate_ && !external_feedback_};
+          !simulate_ && !external_feedback_ &&
+            (transport_ == GimbalTransport::serial || transport_ == GimbalTransport::ethercat)};
 }
 
 void Gimbal::set_external_feedback(const Eigen::Quaterniond & q,
@@ -113,7 +188,7 @@ void Gimbal::set_external_feedback(const Eigen::Quaterniond & q,
     external_rates_ = tools::AngleRateEstimator{};
     return;
   }
-  const auto angles = tools::eulers(q.normalized(), 2, 0, 1);
+  const auto angles = tools::gimbal_eulers(q.normalized(), frame_);
   const auto rates = external_rates_.update(angles.head<2>(), t);
   state_.yaw = static_cast<float>(angles[0]);
   state_.pitch = static_cast<float>(angles[1]);
@@ -146,6 +221,71 @@ Gimbal::orientation_at(std::chrono::steady_clock::time_point t)
   return orientations_.at(t);
 }
 
+bool Gimbal::uses_absolute_target() const
+{
+  return false;
+}
+
+bool Gimbal::is_ethercat() const
+{
+  return !simulate_ && transport_ == GimbalTransport::ethercat;
+}
+
+tools::GimbalFrame Gimbal::frame() const
+{
+  return frame_;
+}
+
+void Gimbal::publish_ethercat_relative(bool control, bool fire, float delta_yaw, float yaw_vel,
+                                       float yaw_acc, float delta_pitch, float pitch_vel,
+                                       float pitch_acc)
+{
+  if (simulate_ || transport_ != GimbalTransport::ethercat)
+    return;
+
+  ethercat::protocol::VisionCommand cmd{};
+  if (control && std::isfinite(delta_yaw) && std::isfinite(delta_pitch)) {
+    cmd.mode = fire ? 2U : 1U;
+    cmd.yaw = static_cast<float>(wrap_rad(delta_yaw));
+    cmd.yaw_vel = std::isfinite(yaw_vel) ? yaw_vel : 0.0F;
+    cmd.yaw_acc = std::isfinite(yaw_acc) ? yaw_acc : 0.0F;
+    cmd.pitch = ethercat_config_.pitch_sign * delta_pitch;
+    cmd.pitch_vel = std::isfinite(pitch_vel) ? ethercat_config_.pitch_sign * pitch_vel : 0.0F;
+    cmd.pitch_acc = std::isfinite(pitch_acc) ? ethercat_config_.pitch_sign * pitch_acc : 0.0F;
+  }
+
+  std::lock_guard<std::mutex> lock(ethercat_mailbox_mutex_);
+  if (ethercat_mailbox_)
+    ethercat_mailbox_->publish_command(cmd);
+}
+
+void Gimbal::send_absolute(bool control, bool fire, float absolute_yaw, float absolute_pitch)
+{
+  if (simulate_ || transport_ != GimbalTransport::ethercat)
+    return;
+
+  float imu_yaw = 0.0F;
+  float imu_pitch = 0.0F;
+  bool valid = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    imu_yaw = state_.yaw;
+    imu_pitch = state_.pitch;
+    valid = feedback_valid_;
+  }
+
+  if (!control || !valid || !std::isfinite(absolute_yaw) || !std::isfinite(absolute_pitch)) {
+    publish_ethercat_relative(false, false, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F);
+    return;
+  }
+
+  const float delta_yaw =
+    static_cast<float>(wrap_rad(static_cast<double>(absolute_yaw) - static_cast<double>(imu_yaw)));
+  const float delta_pitch =
+    static_cast<float>(static_cast<double>(absolute_pitch) - static_cast<double>(imu_pitch));
+  publish_ethercat_relative(true, fire, delta_yaw, 0.0F, 0.0F, delta_pitch, 0.0F, 0.0F);
+}
+
 void Gimbal::send(io::VisionToGimbal VisionToGimbal)
 {
   tx_data_.mode = VisionToGimbal.mode;
@@ -159,6 +299,17 @@ void Gimbal::send(io::VisionToGimbal VisionToGimbal)
                                     sizeof(tx_data_) - sizeof(tx_data_.crc16));
 
   if (simulate_)
+    return;
+
+  if (transport_ == GimbalTransport::ethercat) {
+    publish_ethercat_relative(VisionToGimbal.mode != 0, VisionToGimbal.mode == 2,
+                              VisionToGimbal.yaw, VisionToGimbal.yaw_vel, VisionToGimbal.yaw_acc,
+                              VisionToGimbal.pitch, VisionToGimbal.pitch_vel,
+                              VisionToGimbal.pitch_acc);
+    return;
+  }
+
+  if (transport_ != GimbalTransport::serial)
     return;
 
   write_tx_data();
@@ -178,6 +329,14 @@ void Gimbal::send(bool control, bool fire, float yaw, float yaw_vel, float yaw_a
                                     sizeof(tx_data_) - sizeof(tx_data_.crc16));
 
   if (simulate_)
+    return;
+
+  if (transport_ == GimbalTransport::ethercat) {
+    publish_ethercat_relative(control, fire, yaw, yaw_vel, yaw_acc, pitch, pitch_vel, pitch_acc);
+    return;
+  }
+
+  if (transport_ != GimbalTransport::serial)
     return;
 
   // // 打印十六进制数据
@@ -262,10 +421,10 @@ void Gimbal::read_thread()
       if (!orientations_.push(q, t))
         continue;
       q.normalize();
-      // 云台关节轴为 Z(yaw)-X(pitch)-Y(roll)，按同一顺序提取反馈角。
-      Eigen::Vector3d zxy = tools::eulers(q, 2, 0, 1);
-      double yaw_angle = zxy[0];    // Z
-      double pitch_angle = zxy[1];  // X
+      // 按配置的云台关节轴顺序（zxy_neg_y 或 zyx_neg_x）提取反馈角。
+      Eigen::Vector3d angles = tools::gimbal_eulers(q, frame_);
+      double yaw_angle = angles[0];    // yaw (Z)
+      double pitch_angle = angles[1];  // pitch (X or Y)
       // double roll_angle  = zxy[2];  // Y
 
       // tools::logger()->info(
@@ -350,6 +509,133 @@ void Gimbal::reconnect()
       std::this_thread::sleep_for(std::chrono::seconds(1));
     }
   }
+}
+
+void Gimbal::ethercat_read_thread()
+{
+  tools::logger()->info("[Gimbal] EtherCAT shared-memory read thread started ({}).",
+                        ethercat_config_.shm_name);
+  const auto stale_timeout = std::chrono::milliseconds(ethercat_config_.stale_timeout_ms);
+  std::uint32_t last_seq = 0U;
+  auto last_rx_wall = std::chrono::steady_clock::now();
+  bool waiting_logged = false;
+
+  const auto sleep_interruptible = [&](std::chrono::milliseconds duration) {
+    constexpr auto kStep = std::chrono::milliseconds(20);
+    auto remaining = duration;
+    while (!quit_ && remaining > std::chrono::milliseconds::zero()) {
+      const auto chunk = std::min(remaining, kStep);
+      std::this_thread::sleep_for(chunk);
+      remaining -= chunk;
+    }
+  };
+
+  while (!quit_) {
+    bool connected = false;
+    {
+      std::lock_guard<std::mutex> lock(ethercat_mailbox_mutex_);
+      connected = ethercat_mailbox_ != nullptr;
+    }
+
+    if (!connected) {
+      try {
+        auto mailbox = std::make_unique<ethercat::Mailbox>(ethercat_config_.shm_name,
+                                                           ethercat::Mailbox::Role::peer);
+        {
+          std::lock_guard<std::mutex> lock(ethercat_mailbox_mutex_);
+          ethercat_mailbox_ = std::move(mailbox);
+        }
+        last_seq = 0U;
+        last_rx_wall = std::chrono::steady_clock::now();
+        waiting_logged = false;
+        tools::logger()->info("[Gimbal] Connected to EtherCAT shared memory {}.",
+                              ethercat_config_.shm_name);
+      } catch (const std::exception & e) {
+        if (!waiting_logged) {
+          tools::logger()->warn("[Gimbal] Waiting for EtherCAT shared memory {}: {}",
+                                ethercat_config_.shm_name, e.what());
+          waiting_logged = true;
+        }
+        sleep_interruptible(std::chrono::milliseconds(200));
+        continue;
+      }
+    }
+
+    ethercat::protocol::RobotToVision rx{};
+    std::uint32_t seq = 0U;
+    bool has_sample = false;
+    {
+      std::lock_guard<std::mutex> lock(ethercat_mailbox_mutex_);
+      if (ethercat_mailbox_)
+        has_sample = ethercat_mailbox_->read_state(rx, seq);
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (has_sample && seq != last_seq) {
+      last_seq = seq;
+      last_rx_wall = now;
+
+      const auto sample_time = now;
+
+      Eigen::Quaterniond q(rx.q[0], rx.q[1], rx.q[2], rx.q[3]);
+      const bool sample_ok = q.coeffs().allFinite() && std::isfinite(q.norm()) &&
+                             q.norm() >= 1e-6 && std::isfinite(rx.yaw_vel) &&
+                             std::isfinite(rx.pitch_vel);
+      if (!sample_ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        feedback_valid_ = false;
+        continue;
+      }
+
+      if (!orientations_.push(q, sample_time))
+        continue;
+
+      q.normalize();
+      const auto angles = tools::gimbal_eulers(q, frame_);
+
+      std::lock_guard<std::mutex> lock(mutex_);
+      state_.yaw = static_cast<float>(angles[0]);
+      state_.pitch = static_cast<float>(angles[1]);
+      state_.yaw_vel = rx.yaw_vel;
+      state_.pitch_vel = rx.pitch_vel;
+      state_.bullet_speed = (rx.bullet_speed > 0.0F && std::isfinite(rx.bullet_speed))
+                              ? rx.bullet_speed
+                              : ethercat_config_.default_bullet_speed;
+      state_.bullet_count = rx.bullet_count;
+      state_.enemy_color = rx.enemy_color;
+      mode_ = GimbalMode::AUTO_AIM;
+
+      feedback_timestamp_ = sample_time;
+      feedback_q_ = q;
+      ++feedback_sequence_;
+      feedback_valid_ = true;
+      continue;
+    }
+
+    if (now - last_rx_wall > stale_timeout) {
+      tools::logger()->warn("[Gimbal] EtherCAT shared memory {} stale for {} ms; reconnecting...",
+                            ethercat_config_.shm_name, ethercat_config_.stale_timeout_ms);
+      {
+        std::lock_guard<std::mutex> lock(ethercat_mailbox_mutex_);
+        ethercat_mailbox_.reset();
+      }
+      orientations_.clear();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        feedback_valid_ = false;
+        ethercat_yaw_encoder_valid_ = false;
+        ethercat_pitch_mech_valid_ = false;
+        external_rates_ = tools::AngleRateEstimator{};
+      }
+      last_seq = 0U;
+      sleep_interruptible(std::chrono::milliseconds(100));
+      continue;
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  tools::logger()->info("[Gimbal] EtherCAT shared-memory read thread stopped.");
 }
 
 }  // namespace io

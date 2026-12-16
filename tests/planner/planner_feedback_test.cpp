@@ -459,6 +459,96 @@ void check_feedback()
   require(!estimator.update({0, 0}, t + 10ms), "duplicate timestamp");
   require(!estimator.update({0, 0}, t + 1s), "discontinuous replay");
 }
+void check_gimbal_frames()
+{
+  for (auto frame : {tools::GimbalFrame::zxy_neg_y, tools::GimbalFrame::zyx_neg_x}) {
+    const double yaw = 0.35;
+    const double pitch = 0.18;
+    const double roll = -0.12;
+    const Eigen::Matrix3d R = tools::gimbal_rotation(yaw, pitch, roll, frame);
+    const Eigen::Vector3d e = tools::gimbal_eulers(R, frame);
+    require(std::abs(tools::limit_rad(e[0] - yaw)) < 1e-10 && std::abs(e[1] - pitch) < 1e-10 &&
+              std::abs(e[2] - roll) < 1e-10,
+            "gimbal_eulers / gimbal_rotation round-trip");
+
+    const Eigen::Vector3d dir = tools::gimbal_yp_to_direction(yaw, pitch, frame);
+    const Eigen::Vector2d yp = tools::direction_to_gimbal_yp(dir, frame);
+    require(std::abs(tools::limit_rad(yp[0] - yaw)) < 1e-10 && std::abs(yp[1] - pitch) < 1e-10,
+            "direction_to_gimbal_yp / gimbal_yp_to_direction round-trip");
+  }
+
+  // Verify zyx_neg_x axis signs: -X forward, +Y right (-Y left), +Z up, pitch up > 0.
+  const auto fwd = tools::direction_to_gimbal_yp({-1.0, 0.0, 0.0}, tools::GimbalFrame::zyx_neg_x);
+  require(std::abs(fwd[0]) < 1e-10 && std::abs(fwd[1]) < 1e-10, "zyx_neg_x -X is zero yaw/pitch");
+  const auto left = tools::direction_to_gimbal_yp({0.0, -1.0, 0.0}, tools::GimbalFrame::zyx_neg_x);
+  require(std::abs(left[0] - M_PI / 2) < 1e-10 && std::abs(left[1]) < 1e-10,
+          "zyx_neg_x -Y is +pi/2 yaw (left)");
+  const auto up = tools::direction_to_gimbal_yp({-std::cos(0.2), 0.0, std::sin(0.2)},
+                                                tools::GimbalFrame::zyx_neg_x);
+  require(std::abs(up[0]) < 1e-10 && std::abs(up[1] - 0.2) < 1e-10,
+          "zyx_neg_x +Z elevation gives positive pitch");
+
+  // Planner integration with gimbal_frame: zyx_neg_x
+  const auto make_zyx_planner = [](double pitch_offset_deg, const std::string & frame_name) {
+    Config cfg;
+    std::ofstream out(cfg.path, std::ios::trunc);
+    out << "gimbal_frame: " << frame_name << "\n"
+        << "yaw_offset: 0\npitch_offset: " << pitch_offset_deg << "\n"
+        << "fire_thresh: 0.01\ndecision_speed: 8\nlaunch_delay_time: 0.01\n"
+        << "comming_angle: 55\nleaving_angle: 20\nfirst_tolerance: 1\n"
+        << "second_tolerance: 0.5\njudge_distance: 5\nauto_fire: true\n"
+        << "max_yaw_acc: 150\nmax_pitch_acc: 100\nQ_yaw: [9e9, 0]\n"
+        << "Q_pitch: [9e9, 0]\nR_yaw: [1]\nR_pitch: [1]\n";
+    out.flush();
+    return std::make_unique<auto_aim::Planner>(cfg.path);
+  };
+  auto planner_zero = make_zyx_planner(0.0, "zyx_neg_x");
+  auto planner_up = make_zyx_planner(2.0, "zyx_neg_x");
+  const auto t = std::chrono::steady_clock::now();
+
+  // Place a static target at yaw = +0.15 rad (left of -X) and distance = 3.0 m.
+  const double target_yaw = 0.15;
+  const double dist = 3.0;
+  auto_aim::Armor armor(0, 1.0F, cv::Rect(0, 0, 20, 10), {{0, 0}, {20, 0}, {20, 10}, {0, 10}});
+  armor.xyz_in_world = {-dist * std::cos(target_yaw), -dist * std::sin(target_yaw), 0.0};
+  armor.ypd_in_world = tools::xyz2ypd(armor.xyz_in_world);
+  armor.ypr_in_world = {std::atan2(armor.xyz_in_world.y(), armor.xyz_in_world.x()), 0.0, 0.0};
+  auto_aim::Target target(armor, t, 0.25, 4, Eigen::VectorXd::Ones(11));
+
+  auto_aim::PlanningState state;
+  state.yaw = 0.05;
+  state.pitch = 0.02;
+  state.R_gimbal2world =
+    tools::gimbal_rotation(state.yaw, state.pitch, 0.03, tools::GimbalFrame::zyx_neg_x);
+  state.timestamp = t;
+  state.valid = true;
+  state.rates_measured = true;
+
+  const auto plan_zero = planner_zero->plan_at(target, t, 23.0, state);
+  check_solver(plan_zero, "zyx_neg_x solve");
+  tools::Trajectory ballistic(23.0, dist, 0.0);
+  require(std::abs(tools::limit_rad(plan_zero.absolute_target_yaw - target_yaw)) < 1e-4,
+          "zyx_neg_x target yaw matches -X forward / +Z CCW");
+  require(plan_zero.absolute_target_pitch > 0.0 &&
+            std::abs(plan_zero.absolute_target_pitch - ballistic.pitch) < 1e-4,
+          "zyx_neg_x gravity compensation produces positive pitch");
+
+  const auto plan_up = planner_up->plan_at(target, t, 23.0, state);
+  check_solver(plan_up, "zyx_neg_x pitch_offset solve");
+  require(plan_up.absolute_target_pitch - plan_zero.absolute_target_pitch > 0.02,
+          "zyx_neg_x positive pitch_offset aims higher (increases pitch)");
+
+  // Invalid gimbal_frame must fail config parsing.
+  bool rejected = false;
+  try {
+    auto bad_planner = make_zyx_planner(0.0, "invalid_axis");
+    (void)bad_planner;
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  require(rejected, "invalid gimbal_frame must be rejected");
+}
+
 }  // namespace
 
 int main(int argc, char ** argv)
@@ -468,6 +558,7 @@ int main(int argc, char ** argv)
     check_acceleration_scaling();
     check_pitch_reference_switches();
     check_feedback();
+    check_gimbal_frames();
     check_fire_tolerances();
     check_directional_windows();
     check_directional_config();

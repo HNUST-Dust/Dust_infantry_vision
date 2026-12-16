@@ -1,7 +1,7 @@
 add_subdirectory(serial)
 
-add_library(gimbal_io STATIC gimbal/gimbal.cpp)
-target_link_libraries(gimbal_io PUBLIC tools_core serial PRIVATE tools yaml-cpp)
+add_library(gimbal_io STATIC gimbal/gimbal.cpp ethercat/mailbox.cpp)
+target_link_libraries(gimbal_io PUBLIC tools_core serial PRIVATE tools yaml-cpp rt)
 
 if(build_camera)
   add_library(camera_interface INTERFACE)

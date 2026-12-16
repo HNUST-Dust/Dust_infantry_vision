@@ -1,5 +1,6 @@
 #include "camera.hpp"
 
+#include <opencv2/core.hpp>
 #include <stdexcept>
 
 #ifdef DUST_ENABLE_HIKROBOT
@@ -32,6 +33,7 @@ CameraConfig CameraConfig::parse(const tools::YamlConfig & yaml)
     yaml.fail("camera_name", "unknown camera: " + config.name);
   }
   config.vid_pid = yaml.get<std::string>("vid_pid");
+  config.upside_down = yaml.get("camera_upside_down", config.upside_down);
   return config;
 }
 
@@ -40,7 +42,7 @@ Camera::Camera(const std::string & config_path)
 {
 }
 
-Camera::Camera(const CameraConfig & config)
+Camera::Camera(const CameraConfig & config) : upside_down_(config.upside_down)
 {
 #ifdef DUST_ENABLE_MINDVISION
   if (config.name == "mindvision") {
@@ -61,6 +63,13 @@ Camera::Camera(const CameraConfig & config)
 void Camera::read(cv::Mat & img, std::chrono::steady_clock::time_point & timestamp)
 {
   camera_->read(img, timestamp);
+  // 倒置安装时在采集入口统一旋转，使检测、标定与录像看到同一正向图像；
+  // 内参与 R/t_camera2gimbal 必须在同一开关状态下标定。
+  if (upside_down_ && !img.empty()) {
+    cv::Mat rotated;
+    cv::rotate(img, rotated, cv::ROTATE_180);
+    img = rotated;
+  }
 }
 
 void Camera::stop()

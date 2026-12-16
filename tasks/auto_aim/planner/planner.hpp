@@ -7,6 +7,7 @@
 #include <optional>
 
 #include "tasks/auto_aim/tracking/target.hpp"
+#include "tools/math/gimbal_frame.hpp"
 #include "mpc_axis.hpp"
 #include "reference.hpp"
 
@@ -178,6 +179,7 @@ struct AimPoint
 struct PlannerConfig
 {
   MpcMode mpc_mode = MpcMode::measured_state;
+  tools::GimbalFrame gimbal_frame = tools::GimbalFrame::zxy_neg_y;
   MpcConfig yaw, pitch;
   std::string replay_yaml;
   double yaw_offset = 0.0;
@@ -222,6 +224,7 @@ public:
 
 private:
   MpcMode mpc_mode_ = MpcMode::measured_state;
+  tools::GimbalFrame gimbal_frame_ = tools::GimbalFrame::zxy_neg_y;
   std::string planner_config_yaml_;
   double yaw_offset_;
   double pitch_offset_;

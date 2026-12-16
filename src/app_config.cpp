@@ -50,10 +50,12 @@ ApplicationConfig load_application_config(const std::filesystem::path & path)
   config.planner = PlannerConfig::parse(yaml);
   if (!config.runtime.talos_backend)
     config.camera = io::CameraConfig::parse(yaml);
-  if (config.runtime.simulate_gimbal || config.runtime.talos_backend)
+  if (config.runtime.simulate_gimbal || config.runtime.talos_backend) {
     config.gimbal.simulate = true;
-  else
+    config.gimbal.frame = tools::parse_gimbal_frame(yaml);
+  } else {
     config.gimbal = io::GimbalConfig::parse(yaml);
+  }
   return config;
 }
 }  // namespace auto_aim::runtime

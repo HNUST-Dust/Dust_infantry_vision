@@ -1,0 +1,137 @@
+# enemy_color: "red"
+enemy_color: "blue"
+
+#####-----运行模式-----#####
+runtime:
+  simulate_gimbal: false   # 虚拟云台：姿态与通信都走模拟，不依赖真机（默认 false）
+  headless: true           # 关闭检测可视化与窗口事件，无桌面运行（如开机自启）时置 true（默认 false）
+  verbose_ekf: false       # 每帧输出 EKF 11 维状态，165fps 下会刷满日志（默认 false）
+  foxglove: true           # 启用 Foxglove 图像与遥测推送，监听与编码参数见下面的 foxglove 段（默认 false）
+  fire_timeout_ms: 100     # 最后一次真实匹配超过此时间后禁止开火
+  control_timeout_ms: 200  # 最后一次真实匹配超过此时间后停止目标控制
+  feedback_timeout_ms: 100 # 云台姿态反馈超时后停止目标控制
+  plan_timeout_ms: 20      # 计划生成超时后停止目标控制
+  planner_diagnostics:
+    trace_enabled: false   # 下一次运行记录完整规划；达到上限后自动停止记录
+    trace_mode: all
+    trace_directory: logs/planner_trace
+    trace_max_mb: 512
+
+#####-----神经网络参数-----#####
+classify_model: assets/tiny_resnet.onnx
+inference_backend: openvino # openvino / tensorrt；切换时同时修改模型路径和颜色顺序
+yolov5_model_path: assets/yolov5.xml
+cuda_device: 0
+device: GPU
+infer_request_buffer_num: 1
+performance_mode: LATENCY # THROUGHPUT / LATENCY
+min_confidence: 0.8
+use_traditional: false
+
+dynamic_roi:
+  enabled: true
+  expand_ratio: 1.4
+  base_expand_ratio: 3.0
+  net_ratio: 1.0
+  lost_time: 0.5
+
+#####-----传统方法参数-----#####
+threshold: 150
+max_angle_error: 45 # degree
+min_lightbar_ratio: 1.5
+max_lightbar_ratio: 20
+min_lightbar_length: 8
+min_armor_ratio: 1
+max_armor_ratio: 5
+max_side_ratio: 1.5
+max_rectangular_error: 25 # degree
+
+#####-----tracker参数-----#####
+min_detect_count: 5
+max_temp_lost_count: 25
+outpost_max_temp_lost_count: 75
+armor_association:
+  enabled: true
+  center_gate_px: 100.0
+  corner_gate_px: 140.0
+  angle_gate_rad: 0.8
+  perimeter_ratio_gate: 0.6
+  image_observation:
+    enabled: true
+    point_sigma_px: 8.0
+  pnp_observation:
+    point_sigma_px: 8.0
+    angle_prior_rad: 0.15
+
+#####-----planner 瞄准/弹道参数-----#####
+yaw_offset: 4.0   # degree，向左为正
+pitch_offset: 7.5 # degree，向上为正
+gap_preaim_enabled: true
+comming_angle: 50 # degree
+leaving_angle: 40 # degree
+decision_speed: 7.5 # rad/s
+launch_delay_time: 0.15 # s
+
+#####-----planner 开火参数-----#####
+first_tolerance: 3
+first_tolerance_high_speed: 6
+second_tolerance: 2
+second_tolerance_high_speed: 3
+fire_directional_tolerance_enabled: true
+fire_lag_tolerance_ratio: 0.5
+fire_direction_min_yaw_rate: 0.03
+judge_distance: 2
+auto_fire: true
+
+camera_name: "hikrobot"
+exposure_ms: 4.0
+gain: 16.9
+frame_rate: 250
+vid_pid: "2bdf:0001"
+camera_upside_down: true # 相机倒置安装时设为 true（图像旋转 180°，内外参需在同一设置下重新标定）
+
+gimbal_frame: "zyx_neg_x" # zxy_neg_y (-Y前,+X左,+Z上,Z-X-Y) | zyx_neg_x (-X前,+Y右,+Z上,Z-Y-X)
+R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+# 重投影误差: 0.0560px
+camera_matrix: [1810.8893742885739, 0, 720.14088325108901, 0, 1810.6076180534083, 508.23291040394156, 0, 0, 1]
+distort_coeffs: [-0.067452509798187316, 0.1297688792657625, 0.00062720248105769844, 0.0003664264642516845, 0]
+
+# 相机同理想情况的偏角: yaw4.23 pitch-4.99 roll2.45 degree
+R_camera2gimbal: [0.077376446482302796, 0.083572914070583829, -0.99349305662572307, 0.99609480481623081, -0.04897876368879972, 0.073458971716406515, -0.042520881315965965, -0.99529726651953965, -0.087036348216397608]
+t_camera2gimbal: [-0.10470016990122133, 0.0025920219541877908, -0.071881134463656987]
+
+#####-----EtherCAT 共享内存云台参数-----#####
+gimbal_transport: "ethercat"
+ethercat:
+  shm_name: "/heavy_robot_vision" # 与对端 EtherCAT 控制进程一致的 POSIX 共享内存名称
+  yaw_mode: "cascade"             # cascade (IMU 世界系) | encoder (电机多圈角)
+  pitch_offset_rad: -0.17         # 与控制端 pitch 编码器零点偏置一致
+  pitch_sign: 1.0                 # 俯仰方向符号 (+1.0 / -1.0)
+  default_bullet_speed: 23.0      # 协议未携带弹速时的默认值 (m/s)
+  stale_timeout_ms: 500           # 断流超时后自动重新打开共享内存
+
+#####-----Foxglove-----#####
+foxglove:
+  host: "127.0.0.1"
+  port: 8766
+  data_port: 0
+  fps: 30
+  scale: 0.5
+  sched: auto
+  jpeg_quality: 40
+
+#####-----planner TinyMPC-----#####
+mpc_mode: reference_smoothing # EtherCAT 位置目标控制推荐 reference_smoothing
+fire_thresh: 0.02
+fire_thresh_high_speed: 0.04
+
+max_yaw_acc: 55
+mpc_cost_yaw:
+  scales: [0.1, 1.0, 10.0]
+  weights: [15.0, 0.05, 0.175]
+
+max_pitch_acc: 50
+mpc_cost_pitch:
+  scales: [0.1, 1.0, 10.0]
+  weights: [15.0, 0.05, 0.2]

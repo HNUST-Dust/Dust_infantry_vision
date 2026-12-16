@@ -12,6 +12,7 @@
 #include "tools/runtime/exiter.hpp"
 #include "tools/image/img_tools.hpp"
 #include "tools/diagnostics/logger.hpp"
+#include "tools/math/gimbal_frame.hpp"
 #include "tools/math/math_tools.hpp"
 #include "tools/diagnostics/plotter.hpp"
 
@@ -35,6 +36,7 @@ int main(int argc, char * argv[])
   auto_aim::multithread::MultiThreadDetector detector(config_path);
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
+  const auto gimbal_frame = tools::parse_gimbal_frame(tools::YamlConfig(config_path));
   auto_aim::Planner planner(config_path);
   tools::AngleRateEstimator feedback_rates;
 
@@ -64,7 +66,7 @@ int main(int argc, char * argv[])
 
     solver.set_R_gimbal2world(q);
 
-    Eigen::Vector3d gimbal_pos = tools::eulers(solver.R_gimbal2world(), 2, 0, 1);
+    Eigen::Vector3d gimbal_pos = tools::gimbal_eulers(solver.R_gimbal2world(), gimbal_frame);
 
     auto targets = tracker.track(armors, t);
 

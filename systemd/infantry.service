@@ -1,12 +1,14 @@
 [Unit]
 Description=Dust Infantry Vision
-After=local-fs.target dev-gimbal.device
-Requires=dev-gimbal.device
+After=local-fs.target
 
 [Service]
 Type=exec
-WorkingDirectory=/home/rmul/Dust_infantry_vision
-Environment="LD_LIBRARY_PATH=/opt/MVS/lib/64:/opt/MVS/lib/32"
+# 与 EtherCAT 控制进程保持同一运行用户（root），以便直接读写 0600 权限的 POSIX 共享内存。
+User=root
+Group=root
+WorkingDirectory=/home/nuc/Dust_infantry_vision
+Environment="LD_LIBRARY_PATH=/opt/intel/openvino_2024.6.0/runtime/lib/intel64:/opt/intel/openvino_2024.6.0/runtime/3rdparty/tbb/lib:/opt/MVS/lib/64:/opt/MVS/lib/32"
 Environment="MVCAM_SDK_PATH=/opt/MVS"
 Environment="MVCAM_COMMON_RUNENV=/opt/MVS/lib"
 Environment="MVCAM_SOFTWARE_LIBENV=/opt/MVS/lib"
@@ -15,8 +17,8 @@ Environment="ALLUSERSPROFILE=/opt/MVS/MVFG"
 # 运行模式开关（simulate_gimbal/headless/verbose_ekf/foxglove）在 configs/standard3.yaml 的 runtime 段，
 # 命令行上已没有对应参数。无桌面开机自启用这份模板时，务必把该段的 headless 置为 true，否则进程会去创建
 # OpenCV 窗口并在没有 DISPLAY 的环境下失败。
-ExecStart=/home/rmul/Dust_infantry_vision/build-ninja/infantry /home/rmul/Dust_infantry_vision/configs/standard3.yaml
-ExecStartPre=/home/rmul/Dust_infantry_vision/systemd/wait-camera.sh /home/rmul/Dust_infantry_vision/configs/standard3.yaml
+ExecStartPre=/home/nuc/Dust_infantry_vision/systemd/wait-camera.sh /home/nuc/Dust_infantry_vision/configs/heavy_robot.yaml
+ExecStart=/home/nuc/Dust_infantry_vision/build-ninja/infantry /home/nuc/Dust_infantry_vision/configs/heavy_robot.yaml
 KillSignal=SIGINT
 TimeoutStopSec=10
 Restart=no

@@ -6,6 +6,7 @@
 #include <opencv2/core/eigen.hpp>
 #include <opencv2/opencv.hpp>
 
+#include "tools/math/gimbal_frame.hpp"
 #include "tools/math/math_tools.hpp"
 
 const std::string keys = "{help h usage ? |                          | 输出命令行参数说明}"
@@ -140,9 +141,10 @@ int main(int argc, char * argv[])
   t_camera2gimbal /= 1e3;  // mm to m
 
   // 计算相机同理想情况的偏角
+  const auto gimbal_frame = tools::parse_gimbal_frame(tools::YamlConfig(config_path));
   Eigen::Matrix3d R_camera2gimbal_eigen;
   cv::cv2eigen(R_camera2gimbal, R_camera2gimbal_eigen);
-  Eigen::Matrix3d R_gimbal2ideal{{0, -1, 0}, {0, 0, -1}, {1, 0, 0}};
+  Eigen::Matrix3d R_gimbal2ideal = tools::gimbal_to_ideal_camera(gimbal_frame);
   Eigen::Matrix3d R_camera2ideal = R_gimbal2ideal * R_camera2gimbal_eigen;
   Eigen::Vector3d ypr = tools::eulers(R_camera2ideal, 1, 0, 2) * 57.3;  // degree
 

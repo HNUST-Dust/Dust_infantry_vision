@@ -21,6 +21,7 @@ struct CameraConfig
   double gamma = 0.0;
   double gain = 0.0;
   double frame_rate = 165.0;
+  bool upside_down = false;  // 相机倒置安装时将图像旋转 180 度
 
   static CameraConfig parse(const tools::YamlConfig & yaml);
 };
@@ -35,6 +36,7 @@ public:
 
 private:
   std::unique_ptr<CameraBase> camera_;
+  bool upside_down_ = false;
 };
 
 }  // namespace io

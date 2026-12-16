@@ -6,7 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
 #include <optional>
@@ -120,6 +122,8 @@ int run(const RuntimeOptions & options)
   const auto telemetry_origin = std::chrono::steady_clock::now();
   tools::ThreadSafeQueue<SendTelemetrySnapshot, true> send_queue(1);
   send_queue.push(SendTelemetrySnapshot{});
+  std::mutex vision_latency_mutex;
+  std::deque<double> pending_vision_latencies;
 
   auto plan_thread = std::thread([&]() {
     constexpr auto period = 2ms;
@@ -148,7 +152,7 @@ int run(const RuntimeOptions & options)
         state.pitch_vel = feedback.state.pitch_vel;
         state.timestamp = feedback.received_at;
         state.R_gimbal2world = solver.R_gimbal2world(feedback.q);
-        // The reported rates are defined in the raw ZXY joint frame. A different
+        // The reported rates are defined in the raw joint frame. A different
         // IMU axis calibration needs a rate mapping, not just rotated angles.
         const bool rate_frame_supported =
           (state.R_gimbal2world - feedback.q.toRotationMatrix()).norm() < 1e-6;
@@ -283,13 +287,25 @@ int run(const RuntimeOptions & options)
                                        pitch_deg, distance_m, plan.control && plan.fire);
         if (result != 0)
           tools::logger()->error("[Talos] command write failed: {}", result);
+      } else if (gimbal.uses_absolute_target()) {
+        const float absolute_yaw =
+          static_cast<float>(plan.control ? plan.absolute_yaw : feedback.state.yaw);
+        const float absolute_pitch =
+          static_cast<float>(plan.control ? plan.absolute_pitch : feedback.state.pitch);
+        gimbal.send_absolute(plan.control, plan.fire, absolute_yaw, absolute_pitch);
+      } else {
+#else
+      if (gimbal.uses_absolute_target()) {
+        const float absolute_yaw =
+          static_cast<float>(plan.control ? plan.absolute_yaw : feedback.state.yaw);
+        const float absolute_pitch =
+          static_cast<float>(plan.control ? plan.absolute_pitch : feedback.state.pitch);
+        gimbal.send_absolute(plan.control, plan.fire, absolute_yaw, absolute_pitch);
       } else {
 #endif
         gimbal.send(plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch,
                     plan.pitch_vel, plan.pitch_acc);
-#ifdef DUST_ENABLE_SIMULATOR
       }
-#endif
 
       send_sample.mode = plan.mode();
       send_queue.push(send_accumulator.observe(sent_at, send_sample));
@@ -307,7 +323,6 @@ int run(const RuntimeOptions & options)
     auto next = std::chrono::steady_clock::now();
     const auto t0 = telemetry_origin;
     uint16_t last_bullet_count = 0;
-    uint64_t last_latency_sequence = 0;
     auto last_latency_log = t0;
     tools::LatencyStats latency_stats;
     std::optional<tools::LatencySummary> latency_summary;
@@ -320,9 +335,14 @@ int run(const RuntimeOptions & options)
       const auto & gs = feedback.state;
       const auto timing = detection_timing.front();
       const auto sampled_at = std::chrono::steady_clock::now();
-      if (target_update.sequence != 0 && target_update.sequence != last_latency_sequence) {
-        latency_stats.add(1e3 * tools::delta_time(sampled_at, target_update.frame_timestamp));
-        last_latency_sequence = target_update.sequence;
+      std::deque<double> new_vision_latencies;
+      {
+        std::lock_guard<std::mutex> lock(vision_latency_mutex);
+        new_vision_latencies.swap(pending_vision_latencies);
+      }
+      if (!new_vision_latencies.empty()) {
+        for (double latency_ms : new_vision_latencies)
+          latency_stats.add(latency_ms);
         latency_summary = latency_stats.summary();
       }
 
@@ -483,6 +503,13 @@ int run(const RuntimeOptions & options)
 
     target_queue.push({targets.empty() ? std::nullopt : std::optional<Target>(targets.front()), t,
                        tracker.last_observed_timestamp(), detection->sequence});
+    const double vision_latency_ms = 1e3 * tools::delta_time(std::chrono::steady_clock::now(), t);
+    {
+      std::lock_guard<std::mutex> lock(vision_latency_mutex);
+      if (pending_vision_latencies.size() >= 256)
+        pending_vision_latencies.pop_front();
+      pending_vision_latencies.push_back(vision_latency_ms);
+    }
 
     if (!targets.empty() && runtime_config.verbose_ekf) {
       // 在终端上显示 EKF 状态信息；默认关闭，165 fps 下会把日志刷满
@@ -537,6 +564,12 @@ int run(const RuntimeOptions & options)
 #ifdef DUST_ENABLE_SIMULATOR
   if (talos_backend)
     talos->send(0.0F, -90.0F, -1.0F, false);
+  else if (gimbal.uses_absolute_target())
+    gimbal.send_absolute(false, false, 0.0F, 0.0F);
+  else
+#else
+  if (gimbal.uses_absolute_target())
+    gimbal.send_absolute(false, false, 0.0F, 0.0F);
   else
 #endif
     gimbal.send(false, false, 0, 0, 0, 0, 0, 0);

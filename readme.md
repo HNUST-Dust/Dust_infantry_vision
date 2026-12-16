@@ -274,6 +274,48 @@ source /opt/intel/openvino_2024.6.0/setupvars.sh
 | `runtime.plan_timeout_ms` | `20` | 计划生成超时后停止控制 |
 | `runtime.planner_diagnostics.*` | `trace_enabled: false` | 完整规划 JSONL 录制开关、模式（`failures`/`all`）、目录与大小上限 |
 
+### 5. EtherCAT 共享内存联调与运行（`configs/heavy_robot.yaml`）
+
+重型机器人通过 POSIX 共享内存（默认 `/heavy_robot_vision`，由控制端以 `root` 和 `0600` 权限创建）与 EtherCAT 主站通信。
+
+1. **启动 IgH 服务与 EtherCAT 控制端**（需先启动 `ethercat` 服务确保 `/dev/EtherCAT0` 存在）：
+
+```bash
+sudo systemctl start ethercat
+# 常用启动命令（PDO 周期 600 us）
+sudo /home/nuc/igh-ecat/Heavy_Robot/build/heavy_robot -c 600
+# 可选：指定周期、绑核、实时优先级与 HTTP 遥测端口（默认 127.0.0.1:8080）
+# sudo /home/nuc/igh-ecat/Heavy_Robot/build/heavy_robot -c 1000 -a 2 -p 80 -w 8080
+```
+
+2. **离线自检共享内存协议与重连逻辑**（不依赖控制端与真机）：
+
+```bash
+./build-ninja/gimbal_ethercat_test configs/heavy_robot.yaml
+```
+
+3. **使用 `gimbal_test` 测试实机通信**（需先停止 `infantry.service`，避免两个视觉进程同时写 `/heavy_robot_vision` 命令槽；因共享内存属主为 `root` 且权限 `0600`，需使用 `sudo -E` 启动）：
+
+```bash
+# 1. 先停掉正式视觉服务（如果正在运行）
+sudo systemctl stop infantry.service
+
+# 2. 仅测通信与 IMU/姿态反馈（默认 control=false，不控云台）
+sudo -E ./build-ninja/gimbal_test configs/heavy_robot.yaml
+
+# 如需测试下发控制指令（示例：yaw 相对初始角偏移 0.05 rad）
+# sudo -E ./build-ninja/gimbal_test configs/heavy_robot.yaml -c --yaw_delta=0.05 --pitch_delta=0.0
+
+# 3. 按 Ctrl+C 结束测试后，按需恢复视觉服务
+sudo systemctl start infantry.service
+```
+
+4. **手动启动视觉主程序**（需先确认已加载 OpenVINO 环境且 `infantry.service` 已停止）：
+
+```bash
+sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
+```
+
 ---
 
 ## 配置文件与资源
@@ -292,7 +334,7 @@ source /opt/intel/openvino_2024.6.0/setupvars.sh
 | 瞄准与开火 | `yaw_offset`、`pitch_offset`、`gap_preaim_enabled`、`comming_angle`、`leaving_angle`、`decision_speed`、`launch_delay_time`、`auto_fire` | 机械补偿、空窗预瞄开关、高低速换板阈值与统一发弹延迟（秒） |
 | 射击容差 | `first_tolerance` / `second_tolerance`（及 `*_high_speed`）、`judge_distance`、`fire_directional_tolerance_enabled`、`fire_lag_tolerance_ratio`、`fire_direction_min_yaw_rate` | 按距离与目标转速四档选容差；可选按同板预测 yaw 方向收紧后侧容差（详见 [docs/architecture.md](docs/architecture.md)） |
 | TinyMPC | `mpc_mode`、`fire_thresh`、`fire_thresh_high_speed`、`max_yaw_acc`、`max_pitch_acc`、`mpc_cost_yaw` / `mpc_cost_pitch`（或旧格式 `Q_*`/`R_*`） | 支持 `measured_state` 与 `reference_smoothing`；`mpc_cost_<axis>` 使用 `scales`/`weights` 无量纲代价配置 |
-| 相机与标定 | `camera_name`、`exposure_ms`、`gain`、`frame_rate`、`vid_pid`、`camera_matrix`、`distort_coeffs`、`R_gimbal2imubody`、`R_camera2gimbal`、`t_camera2gimbal` | 相机参数、内参与手眼外参（旋转行主序 3×3，平移单位米） |
+| 相机与标定 | `camera_name`、`exposure_ms`、`gain`、`frame_rate`、`vid_pid`、`camera_upside_down`（倒置安装时图像旋转 180°）、`camera_matrix`、`distort_coeffs`、`R_gimbal2imubody`、`R_camera2gimbal`、`t_camera2gimbal` | 相机参数、内参与手眼外参（旋转行主序 3×3，平移单位米） |
 | 串口 | `com_port`、`baudrate`、`skip_gimbal_crc` | 串口设备节点、波特率与可选 CRC 诊断开关（默认 `false`） |
 | Foxglove | `foxglove.{host,port,data_port,fps,scale,sched,jpeg_quality}` | 监听地址、单/双端口、帧率上限、缩放、线程降级调度与 JPEG 质量 |
 
@@ -323,7 +365,8 @@ source /opt/intel/openvino_2024.6.0/setupvars.sh
 | `unit` | `gimbal_frame_parser` | 云台串口帧解析与 CRC16 校验 |
 | `unit` | `ordered_delivery` | 有序交付的序号、乱序完成、跳帧占位、背压与关闭唤醒 |
 | `unit` | `quaternion_buffer` | 姿态缓冲 slerp 插值、淘汰、异常值与退出唤醒 |
-| `offline` | `gimbal_protocol` | 云台协议收发与颜色/弹速状态解析 |
+| `offline` | `gimbal_protocol` | 云台串口协议收发与颜色/弹速状态解析 |
+| `offline` | `gimbal_ethercat` | EtherCAT 共享内存姿态读取、指令下发与超时重连 |
 | `offline` | `dynamic_roi` | 网络/灯条 ROI 放大、边界裁剪与丢失恢复 |
 | `offline` | `detector_roi` | 局部 ROI 传统检测与全图坐标回译（需 `assets/tiny_resnet.onnx`） |
 | `offline` | `planner_reference` | 预测点分段求导与换板/保持点边界 |
@@ -349,7 +392,7 @@ source /opt/intel/openvino_2024.6.0/setupvars.sh
 | `camera_test` | `BUILD_HARDWARE_TOOLS=ON` | 相机取流与 FPS 检查（`-d` 显示画面） | 需相机；可选显示 |
 | `camera_thread_test` | `BUILD_HARDWARE_TOOLS=ON` | 多 YOLO 实例并行取流测试 | 需相机 |
 | `minimum_vision_system` | `BUILD_HARDWARE_TOOLS=ON` | 相机 + DM IMU + 异步自瞄最小硬件闭环（不开火） | 需相机与 DM IMU；**需显示** |
-| `gimbal_test` | `BUILD_HARDWARE_TOOLS=ON` | 云台串口遥测读取（`-f` 周期性开火，慎用） | 需云台串口 |
+| `gimbal_test` | `BUILD_HARDWARE_TOOLS=ON` | 云台通信与遥测检查（串口 `-f` 周期性开火，慎用；EtherCAT 默认只读，`-c` 开启控制输出） | 需云台串口或 EtherCAT 控制端 |
 | `gimbal_response_test` | `BUILD_HARDWARE_TOOLS=ON` | 三角波/阶跃/圆周响应测试（不开火） | 需云台串口 |
 | `fire_test` | `BUILD_HARDWARE_TOOLS=ON` | 发射控制链路测试（**会周期性开火**） | 需云台串口 |
 | `handeye_test` | `BUILD_HARDWARE_TOOLS=ON` | 世界网格重投影检查手眼标定与时间同步（默认 `configs/calibration.yaml`） | 需相机与云台；`-d` 显示 |
@@ -471,7 +514,28 @@ sudo usermod -aG dialout $USER
 
 ### systemd 开机自启（可选）
 
-`systemd/infantry.service` 依赖 `dev-gimbal.device`，启动前通过 `systemd/wait-camera.sh` 等待相机就绪，并以 `SIGINT` 优雅退出。部署到其他机器时需修改 `WorkingDirectory`、`ExecStart`、`ExecStartPre` 中的绝对路径，并确保配置文件中 `runtime.headless: true`。
+`systemd/infantry.service` 默认以 `User=root` / `Group=root` 运行（与 EtherCAT 控制端同用户，可直接读写 `0600` 权限的 `/heavy_robot_vision`），启动前通过 `systemd/wait-camera.sh` 等待相机就绪，并以 `SIGINT` 优雅退出。部署到其他机器时需修改 `WorkingDirectory`、`ExecStart`、`ExecStartPre` 中的绝对路径，并确保配置文件中 `runtime.headless: true`。
+
+安装并启动服务：
+
+```bash
+sudo cp /home/nuc/Dust_infantry_vision/systemd/infantry.service /etc/systemd/system/infantry.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now infantry.service
+sudo systemctl restart infantry.service
+```
+
+查看运行状态与实时日志：
+
+```bash
+systemctl status infantry.service --no-pager
+journalctl -u infantry.service -n 50 -f
+```
+
+注意事项：
+- 模板当前为 `Restart=no` 便于调试；确认稳定后可改为 `Restart=on-failure` 与 `RestartSec=2`。
+- `infantry.service` 运行时会独占相机与共享内存命令槽，手动执行 `camera_test`、`gimbal_test` 或 `infantry` 前请先执行 `sudo systemctl stop infantry.service`。
+- 服务以 `root` 运行后写入的 `logs/infantry.log` 属主为 `root:root`；若之后以普通用户手动运行遇到日志写权限报错，可执行 `sudo chown -R $USER:$USER logs/` 或改用 `sudo -E` 启动。
 
 ---
 

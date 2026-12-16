@@ -13,6 +13,7 @@
 #include "tools/runtime/exiter.hpp"
 #include "tools/image/img_tools.hpp"
 #include "tools/diagnostics/logger.hpp"
+#include "tools/math/gimbal_frame.hpp"
 #include "tools/math/math_tools.hpp"
 #include "tools/diagnostics/plotter.hpp"
 
@@ -46,6 +47,7 @@ int main(int argc, char * argv[])
   auto_aim::YOLO yolo(config_path);
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
+  const auto gimbal_frame = tools::parse_gimbal_frame(tools::YamlConfig(config_path));
   auto_aim::Planner planner(config_path);
   tools::AngleRateEstimator feedback_rates;
 
@@ -91,7 +93,7 @@ int main(int argc, char * argv[])
     auto planner_start = std::chrono::steady_clock::now();
     auto_aim::PlanningState state;
     state.R_gimbal2world = solver.R_gimbal2world();
-    const auto angles = tools::eulers(state.R_gimbal2world, 2, 0, 1);
+    const auto angles = tools::gimbal_eulers(state.R_gimbal2world, gimbal_frame);
     const auto rates = feedback_rates.update(angles.head<2>(), timestamp);
     state.yaw = angles[0];
     state.pitch = angles[1];
@@ -116,7 +118,8 @@ int main(int argc, char * argv[])
     Eigen::Quaternion gimbal_q = {w, x, y, z};
     tools::draw_text(
       img,
-      fmt::format("gimbal yaw{:.4f}", (tools::eulers(gimbal_q.toRotationMatrix(), 2, 0, 1))[0]),
+      fmt::format("gimbal yaw{:.4f}",
+                  (tools::gimbal_eulers(gimbal_q.toRotationMatrix(), gimbal_frame))[0]),
       {10, 90}, {255, 255, 255});
 
     nlohmann::json data;
@@ -134,7 +137,7 @@ int main(int argc, char * argv[])
     }
 
     Eigen::Quaternion q{w, x, y, z};
-    auto yaw = tools::eulers(q, 2, 0, 1)[0];
+    auto yaw = tools::gimbal_eulers(q, gimbal_frame)[0];
     data["gimbal_yaw"] = yaw;
     data["cmd_yaw"] = plan.yaw;
     data["fire"] = plan.fire;
