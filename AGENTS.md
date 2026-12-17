@@ -22,9 +22,10 @@ Use clang-format 14 with the root `.clang-format`: two-space indentation, a 100-
 ## Testing Guidelines
 Place new `*_test.cpp` files under the relevant directory in `tests/` and register
 executable targets in `tests/CMakeLists.txt`. Register unattended regressions with CTest using
-the matching label and a timeout. For tests that need files, declare the inputs and working
-directory. Build manual hardware programs with `BUILD_HARDWARE_TOOLS` and document the
-devices and config required to run each executable.
+the matching label and a timeout. Put programs that are not registered with CTest (hardware,
+interactive, or needing user-supplied models/media) under `tests/manual/`. For tests that need
+files, declare the inputs and working directory. Build manual hardware programs with
+`BUILD_HARDWARE_TOOLS` and document the devices and config required to run each executable.
 
 ## Commit & Pull Request Guidelines
 Recent history uses short, direct commit summaries, often in Chinese, without strict prefixes. Keep commits focused and describe the changed behavior, for example `修复相机线程退出逻辑` or `Add planner offline test`. Pull requests should include a concise summary, affected modules, build/test commands run, linked issues if any, and screenshots or logs when changing visualization, detection output, or hardware behavior. Commit messages must not carry AI co-author or generator attribution trailers (for example `Co-Authored-By: Claude <noreply@anthropic.com>`); keep only a summary and, when useful, a body.

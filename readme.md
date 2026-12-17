@@ -383,6 +383,8 @@ sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
 
 ### 离线工具与手动硬件诊断
 
+源码位于 `tests/manual/`。
+
 | 程序 | 启用条件 | 用途 | 硬件/显示要求 |
 | --- | --- | --- | --- |
 | `auto_aim_test` | 默认（含推理与管线） | 演示视频完整自瞄回放 | 无硬件；**需显示** |
@@ -548,7 +550,7 @@ journalctl -u infantry.service -n 50 -f
 
 - **下位机线协议**：`GimbalToVision` 为 1 字节对齐的 44 字节结构（CRC16 覆盖前 42 字节，偏移 42），详见 `io/gimbal/gimbal.hpp` 与 `io/gimbal/frame_parser.hpp`。
 - **运行时产物**：`build*/`、`install/`、`logs/`、`patterns/`、`records/`、`MvSdkLog/` 均为本地生成目录，不纳入版本管理。
-- **测试规范**：新测试放入 `tests/` 对应功能子目录，命名 `*_test.cpp`，在 `tests/CMakeLists.txt` 中注册；自动化回归需配置 CTest 标签与超时。
+- **测试规范**：自动回归放入 `tests/` 对应功能子目录，命名 `*_test.cpp`，在 `tests/CMakeLists.txt` 中注册并配置 CTest 标签与超时；不注册 CTest 的手动、硬件或需外部模型/媒体数据的程序放入 `tests/manual/`。
 - **常见问题**：
   - 找不到 OpenVINO：检查 `/opt/intel/openvino_2024.6.0/runtime/cmake/OpenVINOConfig.cmake` 或传入 `-DOpenVINO_DIR=...`。
   - 沙箱/受限环境 ccache 报错：指定可写缓存目录 `env CCACHE_TEMPDIR=/tmp/ccache-tmp CCACHE_DIR=/tmp/ccache cmake --build ...`。
