@@ -7,17 +7,13 @@
 
 #include "tools/runtime/yaml_config.hpp"
 #include "target_replay.hpp"
+#include "test_support.hpp"
 
 using namespace auto_aim;
 using namespace std::chrono_literals;
 
 namespace
 {
-void require(bool value, const char * message)
-{
-  if (!value)
-    throw std::runtime_error(message);
-}
 struct Config
 {
   std::filesystem::path directory;

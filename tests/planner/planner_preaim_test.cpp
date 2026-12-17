@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "target_replay.hpp"
+#include "test_support.hpp"
 #include "tools/math/math_tools.hpp"
 #include "tools/math/trajectory.hpp"
 
@@ -12,11 +13,6 @@ using namespace auto_aim;
 using namespace std::chrono_literals;
 namespace
 {
-void require(bool value, const std::string & message)
-{
-  if (!value)
-    throw std::runtime_error(message);
-}
 const auto at = std::chrono::steady_clock::time_point(100s);
 PlanningState feedback()
 {

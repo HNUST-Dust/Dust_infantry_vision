@@ -10,14 +10,9 @@
 #include <vector>
 
 #include "src/planner_diagnostics.hpp"
+#include "test_support.hpp"
 
 using namespace auto_aim;
-
-void require(bool value, const char * message)
-{
-  if (!value)
-    throw std::runtime_error(message);
-}
 
 struct RecordedPitch
 {

@@ -12,6 +12,7 @@
 
 #include "io/gimbal/gimbal.hpp"
 #include "tasks/auto_aim/planner/planner.hpp"
+#include "test_support.hpp"
 #include "tools/estimation/angle_rate_estimator.hpp"
 #include "tools/math/trajectory.hpp"
 #include "tools/runtime/yaml_config.hpp"
@@ -20,12 +21,6 @@ using namespace std::chrono_literals;
 
 namespace
 {
-void require(bool condition, const std::string & message)
-{
-  if (!condition)
-    throw std::runtime_error(message);
-}
-
 struct Config
 {
   std::filesystem::path directory;

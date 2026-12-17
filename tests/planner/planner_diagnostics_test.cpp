@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "src/planner_diagnostics.hpp"
+#include "test_support.hpp"
 
 using namespace auto_aim;
 using namespace auto_aim::runtime;
@@ -16,11 +17,6 @@ using namespace std::chrono_literals;
 
 namespace
 {
-void require(bool value, const char * message)
-{
-  if (!value)
-    throw std::runtime_error(message);
-}
 void reference_metadata_trace()
 {
   auto trace = std::make_shared<PlanningTrace>();

@@ -9,6 +9,7 @@
 #include "src/planner_diagnostics.hpp"
 #include "planner_precision.hpp"
 #include "target_replay.hpp"
+#include "test_support.hpp"
 
 using nlohmann::json;
 using namespace auto_aim;
@@ -16,11 +17,6 @@ using namespace auto_aim::runtime;
 
 namespace
 {
-void require(bool condition, const std::string & message)
-{
-  if (!condition)
-    throw std::runtime_error(message);
-}
 struct Sample
 {
   json record;

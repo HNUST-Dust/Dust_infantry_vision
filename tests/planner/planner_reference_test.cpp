@@ -4,17 +4,12 @@
 #include <stdexcept>
 
 #include "tasks/auto_aim/planner/reference.hpp"
+#include "test_support.hpp"
 
 using namespace auto_aim;
 
 namespace
 {
-void require(bool value, const char * message)
-{
-  if (!value)
-    throw std::runtime_error(message);
-}
-
 Trajectory ramp(double velocity)
 {
   Trajectory reference;
