@@ -443,6 +443,24 @@ ssh -N -L 127.0.0.1:18766:127.0.0.1:8766 <robot-host>
 - 带宽紧张时可配置 `foxglove.data_port`（如 `8767`）将遥测拆到独立端口，避免图像积压拖慢遥测。
 - 内部 `foxglove-image`（`SCHED_IDLE`）与 `foxglove-data`（`nice 19`）发布线程均采用有界丢最旧队列，无订阅且无本地窗口时自动跳过绘制与编码。
 
+调试云台跟随或需要离线定量分析时，由于 Foxglove 实时 WebSocket 连接不支持直接导出 `.mcap`，可在机器人本机（仓库根目录）直接录制与 `/vision/telemetry` 一致的 UDP `127.0.0.1:9870` 50 Hz 完整遥测（按 `Ctrl+C` 结束）：
+
+```bash
+python3 -c '
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", 9870))
+try:
+    with open("logs/gimbal_follow.jsonl", "w") as f:
+        while True:
+            data, _ = s.recvfrom(65535)
+            f.write(data.decode() + "\n")
+            f.flush()
+except KeyboardInterrupt:
+    pass
+'
+```
+
 ### 2. 标定采集与离线标定
 
 采集标定数据（通过 `io::Gimbal` 读取云台姿态，支持串口 `/dev/gimbal` 与 EtherCAT 共享内存——EtherCAT 控制端以 `root` 运行时需加 `sudo -E`；保存原图 `.jpg` + 四元数 `.txt` + 时间戳元数据 `.json`）。`capture` 的 `--headless` 与 `--foxglove` 默认均为 `true`（且 `--headless=true` 要求 `--foxglove=true`）；本地 OpenCV 窗口采集（按 `s` 保存、`q` 退出）需显式关闭两项：

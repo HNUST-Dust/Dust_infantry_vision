@@ -72,7 +72,7 @@ armor_association:
 
 #####-----planner 瞄准/弹道参数（原 aimer，2026-10-03 并入）-----#####
 yaw_offset: 4.0   # degree，向左为正
-pitch_offset: 7.5 # degree，向上为正
+pitch_offset: 7.0 # degree，向上为正
 gap_preaim_enabled: true # 空窗来板边界预瞄；预瞄仅控制，不发弹
 comming_angle: 50 # degree
 leaving_angle: 40 # degree
