@@ -45,6 +45,19 @@ if(BUILD_TESTING)
       add_regression(${test} ${test}_test planner/${test}_test.cpp offline ${arguments})
       target_link_libraries(${test}_test PRIVATE planner_diagnostics tools)
     endforeach()
+
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+      execute_process(COMMAND ${Python3_EXECUTABLE} -c "import numpy, scipy, osqp"
+        RESULT_VARIABLE planner_precision_python_deps OUTPUT_QUIET ERROR_QUIET)
+    endif()
+    if(Python3_Interpreter_FOUND AND planner_precision_python_deps EQUAL 0)
+      add_test(NAME planner_precision_cli
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/planner/planner_precision_cli_test.py)
+      set_tests_properties(planner_precision_cli PROPERTIES LABELS offline TIMEOUT 60)
+    else()
+      message(STATUS "Skipping planner_precision_cli: Python3 with numpy/scipy/osqp not found")
+    endif()
   endif()
 
   if(BUILD_APPLICATIONS)

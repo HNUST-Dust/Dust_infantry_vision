@@ -375,6 +375,7 @@ sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
 | `offline` | `planner_preaim` | 固定窗口空窗预瞄与目标回放 |
 | `offline` | `planner_smoothing` | `reference_smoothing` 仅位置模式回归 |
 | `offline` | `planner_replay` | trace 原样回放自检（`--self-test`） |
+| `offline` | `planner_precision_cli` | `scripts/planner_precision.py` 命令行错误提示与输出目录行为（需 numpy/scipy/osqp，缺失时跳过） |
 | `offline` | `mpc_cost` | 无量纲阶段代价换算与求解验证 |
 | `offline` | `runtime_data` | `infantry` 启动配置解析、非法值拒绝与遥测格式（`BUILD_APPLICATIONS=ON`） |
 | `offline` | `simulator_disabled` | `ENABLE_SIMULATOR=OFF` 时验证 Talos 配置被前置拦截 |
