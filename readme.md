@@ -1,6 +1,6 @@
 # Dust Infantry Vision
 
-基于 C++17、OpenCV、OpenVINO（可选 TensorRT 10）和 Eigen 的 RoboMaster 步兵视觉系统，涵盖工业相机取流、有序异步装甲板检测、数字识别、动态 ROI、PnP 空间解算、11 维 EKF 目标跟踪、弹道预测与 TinyMPC 两轴轨迹规划、串口/仿真通信、Foxglove 远程可视化以及相机/手眼标定工具。
+基于 C++17、OpenCV、OpenVINO（可选 TensorRT 10）和 Eigen 的 RoboMaster 步兵视觉系统，涵盖工业相机取流、有序异步装甲板检测、数字识别、动态 ROI、PnP 空间解算、11 维 EKF 目标跟踪、弹道预测与 TinyMPC 两轴轨迹规划、串口/EtherCAT 共享内存/仿真通信、Foxglove 远程可视化以及相机/手眼标定工具。
 
 更细粒度的 CMake 目标依赖、遥测字段定义、MPC 模式细节与方向容差算法见 [构建与运行架构](docs/architecture.md)。
 
@@ -32,7 +32,7 @@
   aim_detection (OV/TRT)        camera_io               planner_diagnostics
   ├─ aim_traditional_detector   ├─ hikrobot_camera
   ├─ aim_roi                    └─ mindvision_camera
-  aim_tracking                  gimbal_io (serial)
+  aim_tracking                  gimbal_io (serial/ethercat)
   ├─ aim_geometry               dm_imu_io (硬件工具)
   └─ aim_model                  talos_io (可选仿真)
   aim_planner (TinyMPC)         usb_camera (未接入工厂)
@@ -70,7 +70,7 @@
            ▼
 ┌─────────────────────┐
 │   send_thread       │  500 Hz (2 ms 周期)：按最新反馈调用 Plan::relative_to() 重算相对角
-│   (门控复核与下发)   │  -> 校验计划/反馈/观测超时与开火窗口 -> 串口下发 Gimbal 或 Talos
+│   (门控复核与下发)   │  -> 校验计划/反馈/观测超时与开火窗口 -> 下发至 Gimbal（串口/EtherCAT）或 Talos
 │                     │  -> 写入 send_queue(容量 1)
 └──────────┬──────────┘
            │
@@ -98,8 +98,8 @@
 | `Solver` | `tasks/auto_aim/geometry/` | 像素 ↔ 相机 ↔ 云台 ↔ 世界坐标变换；PnP 解算（普通装甲俯仰 +15°、前哨站 −15°，yaw 重投影细化）与重投影接口 |
 | `Tracker` / `Target` | `tasks/auto_aim/tracking/` | `lost`/`detecting`/`tracking`/`temp_lost`/`switching` 状态机；11 维 EKF 跟踪 2/3/4 板及前哨站，支持图像空间像素观测与 PnP 观测关联 |
 | `Planner` / `MpcAxis` | `tasks/auto_aim/planner/` | 装甲板选择（含可选空窗预瞄 `gap_preaim_enabled`）、弹道飞行时间迭代、两轴 TinyMPC（支持 `measured_state` 与 `reference_smoothing` 模式）及对称/方向开火容差判定 |
-| `Gimbal` / `FrameParser` | `io/gimbal/` | 串口收发 44 字节 1 字节对齐上传帧（`SP`、mode、`q[4]`、yaw/pitch 角与角速度、`bullet_speed`、`bullet_count`、`enemy_color`、`crc16`），提供原子 `feedback()` 与 `orientation_at()` |
-| `Camera` / `Talos` | `io/` | `Camera` 统一封装 HikRobot / MindVision 工业相机取流与安全 `stop()`；`Talos` 为可选仿真 IO 后端 |
+| `Gimbal` / `FrameParser` | `io/gimbal/`、`io/ethercat/` | 支持串口（44 字节 1 字节对齐上传帧：`SP`、mode、`q[4]`、yaw/pitch 角与角速度、`bullet_speed`、`bullet_count`、`enemy_color`、`crc16`）与 EtherCAT POSIX 共享内存 v3 协议（seqlock 双向槽位、相对增量下发、断流重连），支持 `zxy_neg_y` / `zyx_neg_x` 坐标系，提供原子 `feedback()` 与 `orientation_at()` |
+| `Camera` / `Talos` | `io/` | `Camera` 统一封装 HikRobot / MindVision 工业相机取流、`camera_upside_down` 180° 旋转与安全 `stop()`；`Talos` 为可选仿真 IO 后端 |
 | `RuntimeVisualizer` / `FoxgloveVision` | `src/visualization/`、`visualization/` | 本地 OpenCV 窗口叠加与可选 Foxglove WebSocket 图像/遥测推送（独立降级发布线程，不阻塞主链路） |
 | `PlannerDiagnostics` | `src/planner_diagnostics.cpp` | 周期性状态统计（`[PlannerStatus]`）与可选异步 JSONL trace 落盘，支持离线原样回放、参数扫描与 QP 精度对照 |
 
@@ -138,21 +138,22 @@ io/                       硬件与仿真通信抽象
   hikrobot/               HikRobot MVS 相机驱动
   mindvision/             MindVision 相机驱动
   usbcamera/              USB/V4L2 相机驱动（未接入 io::Camera）
-  gimbal/                 云台串口收发与帧解析（gimbal、frame_parser）
+  gimbal/                 云台串口/EtherCAT 收发与帧解析（gimbal、frame_parser）
+  ethercat/               EtherCAT POSIX 共享内存 v3 协议与 seqlock 邮箱（合入 gimbal_io）
   dm_imu/                 DM 系列 IMU（BUILD_HARDWARE_TOOLS 时构建）
   talos/                  Talos 模拟器 IPC 后端（ENABLE_SIMULATOR 时构建）
   serial/                 跨平台串口库
 tools/                    通用基础库（tools_core + tools）
   concurrency/            线程池、线程安全队列、有序事件交付
   estimation/             EKF、角速度估计、四元数插值缓冲
-  math/                   数学与坐标变换、弹道模型、PID
+  math/                   数学与坐标变换、云台坐标系（gimbal_frame）、弹道模型、PID
   diagnostics/            日志、UDP Plotter、录像、延迟统计
   image/                  图像绘制辅助
   protocol/               CRC16 与串口 CRC 调试脚本
   runtime/                退出信号、命令行辅助、YAML 解析封装
 calibration/              标定采集（含可选 Foxglove 服务）、内参/手眼标定与视频切分
 visualization/            检测叠加绘制与 Foxglove 自瞄推送服务
-configs/                  YAML 配置文件（standard3.yaml / simulator.yaml / calibration.yaml）
+configs/                  YAML 配置文件（standard3.yaml / heavy_robot.yaml / simulator.yaml / calibration.yaml）
 assets/                   模型权重与演示数据
 scripts/                  代码格式化（format.sh）与 MPC 精度评估脚本（planner_precision.py）
 systemd/                  开机自启服务模板（infantry.service）与相机等待脚本（wait-camera.sh）
@@ -252,7 +253,7 @@ ctest --test-dir build-ninja --output-on-failure
 
 ### 4. 实机运行
 
-运行前确认：相机型号与 `vid_pid` 与 YAML 一致、`/dev/gimbal` 存在且当前用户有读写权限、OpenVINO 环境已加载。
+运行前确认：相机型号与 `vid_pid` 与 YAML 一致、OpenVINO 环境已加载；串口机型（如 `configs/standard3.yaml`）需确保 `/dev/gimbal` 存在且当前用户有读写权限，EtherCAT 机型（`configs/heavy_robot.yaml`）见下节。
 
 ```bash
 source /opt/intel/openvino_2024.6.0/setupvars.sh
@@ -320,9 +321,9 @@ sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
 
 ## 配置文件与资源
 
-### `configs/standard3.yaml`（实车配置）
+### `configs/standard3.yaml` 与 `configs/heavy_robot.yaml`（实车配置）
 
-部署到新机器人时建议复制修改。除标注可选的节点/字段外，绝大多数键为必填（缺失抛出 `Missing YAML key`）：
+部署到新机器人时建议复制修改。两份实车配置共享相同的视觉、跟踪与规划参数结构，主要差异为：`standard3.yaml` 使用 `gimbal_transport: serial`、`gimbal_frame: zxy_neg_y`、`camera_upside_down: false`；`heavy_robot.yaml` 使用 `gimbal_transport: ethercat`、`gimbal_frame: zyx_neg_x`、`camera_upside_down: true`。除标注可选的节点/字段外，绝大多数键为必填（缺失抛出 `Missing YAML key`）：
 
 | 分类 | 关键字段 | 说明 |
 | --- | --- | --- |
@@ -334,16 +335,16 @@ sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
 | 瞄准与开火 | `yaw_offset`、`pitch_offset`、`gap_preaim_enabled`、`comming_angle`、`leaving_angle`、`decision_speed`、`launch_delay_time`、`auto_fire` | 机械补偿、空窗预瞄开关、高低速换板阈值与统一发弹延迟（秒） |
 | 射击容差 | `first_tolerance` / `second_tolerance`（及 `*_high_speed`）、`judge_distance`、`fire_directional_tolerance_enabled`、`fire_lag_tolerance_ratio`、`fire_direction_min_yaw_rate` | 按距离与目标转速四档选容差；可选按同板预测 yaw 方向收紧后侧容差（详见 [docs/architecture.md](docs/architecture.md)） |
 | TinyMPC | `mpc_mode`、`fire_thresh`、`fire_thresh_high_speed`、`max_yaw_acc`、`max_pitch_acc`、`mpc_cost_yaw` / `mpc_cost_pitch`（或旧格式 `Q_*`/`R_*`） | 支持 `measured_state` 与 `reference_smoothing`；`mpc_cost_<axis>` 使用 `scales`/`weights` 无量纲代价配置 |
-| 相机与标定 | `camera_name`、`exposure_ms`、`gain`、`frame_rate`、`vid_pid`、`camera_upside_down`（倒置安装时图像旋转 180°）、`camera_matrix`、`distort_coeffs`、`R_gimbal2imubody`、`R_camera2gimbal`、`t_camera2gimbal` | 相机参数、内参与手眼外参（旋转行主序 3×3，平移单位米） |
-| 串口 | `com_port`、`baudrate`、`skip_gimbal_crc` | 串口设备节点、波特率与可选 CRC 诊断开关（默认 `false`） |
+| 相机与标定 | `camera_name`、`exposure_ms`、`gain`、`frame_rate`、`vid_pid`、`camera_upside_down`（倒置安装时图像旋转 180°）、`gimbal_frame`（`zxy_neg_y` / `zyx_neg_x`，默认 `zxy_neg_y`）、`camera_matrix`、`distort_coeffs`、`R_gimbal2imubody`、`R_camera2gimbal`、`t_camera2gimbal` | 相机参数、云台坐标系约定、内参与手眼外参（旋转行主序 3×3，平移单位米） |
+| 云台通信 | `gimbal_transport`（`serial` / `ethercat`，默认 `serial`）、串口参数（`com_port`、`baudrate`、`skip_gimbal_crc`）、EtherCAT 参数（`ethercat.{shm_name,default_bullet_speed,stale_timeout_ms}`） | 串口设备节点/波特率/可选 CRC 诊断开关（默认 `false`），或共享内存名称、默认弹速与断流重连超时 |
 | Foxglove | `foxglove.{host,port,data_port,fps,scale,sched,jpeg_quality}` | 监听地址、单/双端口、帧率上限、缩放、线程降级调度与 JPEG 质量 |
 
 ### `configs/simulator.yaml` 与 `configs/calibration.yaml`
 
 - `configs/simulator.yaml`：Talos 模拟器配置（`runtime.io_backend: talos`），包含模拟器虚拟相机内参与 CV → ROS 云台外参。
-- `configs/calibration.yaml`：标定与手眼检查配置，除相机/串口/内外参外，包含标定板参数（`pattern_cols`、`pattern_rows`、`center_distance_mm`）与 `handeye_test` 世界网格参数（`height`、`grid_num`、`grid_size`、`delay`）。
+- `configs/calibration.yaml`：标定与手眼检查配置，除相机/云台通信/内外参外，包含 `gimbal_transport`（当前默认 `ethercat`，串口标定时改为 `serial`）、`gimbal_frame`、`camera_upside_down`、标定板参数（`pattern_cols`、`pattern_rows`、`center_distance_mm`）与 `handeye_test` 世界网格参数（`height`、`grid_num`、`grid_size`、`delay`）。
 
-> 注意：`capture` 内部圆点预览目前硬编码按 10×7 圆点网格检测，而 `calibrate_*` 程序读取 YAML 中的 `pattern_cols` / `pattern_rows`。更换标定板规格时请注意核对。
+> 注意：`capture` 预览检测与 `calibrate_*` 程序统一读取 YAML 中的 `pattern_cols` / `pattern_rows`（对称圆点网格，且均需 ≥ 2）。更换标定板规格时同步更新配置文件即可。
 
 ### `assets/`
 
@@ -394,7 +395,7 @@ sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
 | `openvino_benchmark_test` | `BUILD_PERFORMANCE_TOOLS=ON` | 同步/异步 YOLO 吞吐与耗时基准 | 无相机；无显示要求 |
 | `camera_test` | `BUILD_HARDWARE_TOOLS=ON` | 相机取流与 FPS 检查（`-d` 显示画面） | 需相机；可选显示 |
 | `gimbal_test` | `BUILD_HARDWARE_TOOLS=ON` | 云台通信与遥测检查（串口 `-f` 周期性开火，慎用；EtherCAT 默认只读，`-c` 开启控制输出） | 需云台串口或 EtherCAT 控制端 |
-| `gimbal_response_test` | `BUILD_HARDWARE_TOOLS=ON` | 三角波/阶跃/圆周响应测试（不开火） | 需云台串口 |
+| `gimbal_response_test` | `BUILD_HARDWARE_TOOLS=ON` | 三角波/阶跃/圆周响应测试（不开火） | 需云台串口或 EtherCAT 控制端 |
 | `handeye_test` | `BUILD_HARDWARE_TOOLS=ON` | 世界网格重投影检查手眼标定与时间同步（默认 `configs/calibration.yaml`） | 需相机与云台；`-d` 显示 |
 
 ### Planner 离线回放与精度评估
@@ -444,20 +445,20 @@ ssh -N -L 127.0.0.1:18766:127.0.0.1:8766 <robot-host>
 
 ### 2. 标定采集与离线标定
 
-采集标定数据（必须连接 `/dev/gimbal`，按 `s` 保存原图 `.jpg` + 四元数 `.txt` + 时间戳元数据 `.json`，按 `q` 退出）：
+采集标定数据（通过 `io::Gimbal` 读取云台姿态，支持串口 `/dev/gimbal` 与 EtherCAT 共享内存——EtherCAT 控制端以 `root` 运行时需加 `sudo -E`；保存原图 `.jpg` + 四元数 `.txt` + 时间戳元数据 `.json`）。`capture` 的 `--headless` 与 `--foxglove` 默认均为 `true`（且 `--headless=true` 要求 `--foxglove=true`）；本地 OpenCV 窗口采集（按 `s` 保存、`q` 退出）需显式关闭两项：
 
 ```bash
-./build-ninja/capture configs/calibration.yaml --output-folder=assets/img_with_q_synced
+./build-ninja/capture configs/calibration.yaml --output-folder=assets/img_with_q_synced --headless=false --foxglove=false
 ```
 
-> `capture` 的带值参数必须使用 `--key=value`（OpenCV `CommandLineParser` 不支持空格分隔），布尔开关 `--headless` / `--foxglove` 裸写即可。
+> `capture` 的所有带值参数及显式布尔覆盖（如 `--headless=false`、`--foxglove=false`）必须使用 `--key=value`（OpenCV `CommandLineParser` 不支持空格分隔）。
 
-远程 Foxglove 标定（默认监听 `127.0.0.1:8765`，提供 `/calibration/image/compressed`、`/calibration/status` 以及 `/calibration/save`、`/calibration/quit` 服务）：
+远程 Foxglove 标定（默认即 `--headless=true --foxglove=true`，监听 `127.0.0.1:8765`，提供 `/calibration/image/compressed`、`/calibration/status` 以及 `/calibration/save`、`/calibration/quit` 服务）：
 
 ```bash
 cmake -B build-ninja -G Ninja -DENABLE_FOXGLOVE_CALIBRATION=ON
 cmake --build build-ninja --target capture -j$(nproc)
-./build-ninja/capture configs/calibration.yaml --output-folder=assets/img_with_q --foxglove --headless
+./build-ninja/capture configs/calibration.yaml --output-folder=assets/img_with_q
 ```
 
 离线批处理标定与录像切分：
@@ -514,7 +515,7 @@ sudo usermod -aG dialout $USER
 
 ### systemd 开机自启（可选）
 
-`systemd/infantry.service` 默认以 `User=root` / `Group=root` 运行（与 EtherCAT 控制端同用户，可直接读写 `0600` 权限的 `/heavy_robot_vision`），启动前通过 `systemd/wait-camera.sh` 等待相机就绪，并以 `SIGINT` 优雅退出。部署到其他机器时需修改 `WorkingDirectory`、`ExecStart`、`ExecStartPre` 中的绝对路径，并确保配置文件中 `runtime.headless: true`。
+`systemd/infantry.service` 默认以 `User=root` / `Group=root` 运行并指向 `configs/heavy_robot.yaml`（与 EtherCAT 控制端同用户，可直接读写 `0600` 权限的 `/heavy_robot_vision`），启动前通过 `systemd/wait-camera.sh` 等待相机就绪，并以 `SIGINT` 优雅退出。部署到其他机器或串口机型时需修改 `WorkingDirectory`、`ExecStart`、`ExecStartPre` 中的绝对路径及配置文件路径（串口机型可改为 `configs/standard3.yaml` 并按需改为普通用户运行），并确保配置文件中 `runtime.headless: true`。
 
 安装并启动服务：
 
@@ -548,7 +549,7 @@ journalctl -u infantry.service -n 50 -f
 ./scripts/format.sh --write
 ```
 
-- **下位机线协议**：`GimbalToVision` 为 1 字节对齐的 44 字节结构（CRC16 覆盖前 42 字节，偏移 42），详见 `io/gimbal/gimbal.hpp` 与 `io/gimbal/frame_parser.hpp`。
+- **下位机通信协议**：串口 `GimbalToVision` 为 1 字节对齐的 44 字节结构（CRC16 覆盖前 42 字节，偏移 42），详见 `io/gimbal/gimbal.hpp` 与 `io/gimbal/frame_parser.hpp`；EtherCAT 共享内存协议为 layout v3（版本 `0x48520003`，88 字节 `Region` 含双向 seqlock 槽位），详见 `io/ethercat/mailbox_protocol.hpp`。
 - **运行时产物**：`build*/`、`install/`、`logs/`、`patterns/`、`records/`、`MvSdkLog/` 均为本地生成目录，不纳入版本管理。
 - **测试规范**：自动回归放入 `tests/` 对应功能子目录，命名 `*_test.cpp`，在 `tests/CMakeLists.txt` 中注册并配置 CTest 标签与超时；不注册 CTest 的手动、硬件或需外部模型/媒体数据的程序放入 `tests/manual/`。
 - **常见问题**：
