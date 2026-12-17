@@ -390,11 +390,8 @@ sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
 | `tensorrt_detector_test` | `ENABLE_TENSORRT=ON` | TensorRT 后端精度与行为验证 | 需 NVIDIA GPU |
 | `openvino_benchmark_test` | `BUILD_PERFORMANCE_TOOLS=ON` | 同步/异步 YOLO 吞吐与耗时基准 | 无相机；无显示要求 |
 | `camera_test` | `BUILD_HARDWARE_TOOLS=ON` | 相机取流与 FPS 检查（`-d` 显示画面） | 需相机；可选显示 |
-| `camera_thread_test` | `BUILD_HARDWARE_TOOLS=ON` | 多 YOLO 实例并行取流测试 | 需相机 |
-| `minimum_vision_system` | `BUILD_HARDWARE_TOOLS=ON` | 相机 + DM IMU + 异步自瞄最小硬件闭环（不开火） | 需相机与 DM IMU；**需显示** |
 | `gimbal_test` | `BUILD_HARDWARE_TOOLS=ON` | 云台通信与遥测检查（串口 `-f` 周期性开火，慎用；EtherCAT 默认只读，`-c` 开启控制输出） | 需云台串口或 EtherCAT 控制端 |
 | `gimbal_response_test` | `BUILD_HARDWARE_TOOLS=ON` | 三角波/阶跃/圆周响应测试（不开火） | 需云台串口 |
-| `fire_test` | `BUILD_HARDWARE_TOOLS=ON` | 发射控制链路测试（**会周期性开火**） | 需云台串口 |
 | `handeye_test` | `BUILD_HARDWARE_TOOLS=ON` | 世界网格重投影检查手眼标定与时间同步（默认 `configs/calibration.yaml`） | 需相机与云台；`-d` 显示 |
 
 ### Planner 离线回放与精度评估
