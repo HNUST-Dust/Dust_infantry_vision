@@ -1,0 +1,151 @@
+# 哨兵配置文件（对接 qingyu 控制工程 EtherCAT 共享内存）
+# enemy_color: "red"
+enemy_color: "blue"
+
+#####-----运行模式-----#####
+runtime:
+  simulate_gimbal: false   # 虚拟云台：姿态与通信都走模拟，不依赖真机（默认 false）
+  disable_send: false       # 调试开关：仅接收姿态反馈与运行规划，不向控制端发送任何指令（默认 false）
+  headless: true           # 关闭检测可视化与窗口事件，无桌面运行（如开机自启）时置 true（默认 false）
+  verbose_ekf: false       # 每帧输出 EKF 11 维状态，165fps 下会刷满日志（默认 false）
+  foxglove: true           # 启用 Foxglove 图像与遥测推送，监听与编码参数见下面的 foxglove 段（默认 false）
+  fire_timeout_ms: 100     # 最后一次真实匹配超过此时间后禁止开火
+  control_timeout_ms: 200  # 最后一次真实匹配超过此时间后停止目标控制
+  feedback_timeout_ms: 100 # 云台姿态反馈超时后停止目标控制
+  plan_timeout_ms: 20      # 计划生成超时后停止目标控制
+  planner_diagnostics:
+    trace_enabled: false   # 下一次运行记录完整规划；达到上限后自动停止记录
+    trace_mode: all
+    trace_directory: logs/planner_trace
+    trace_max_mb: 512
+
+#####-----神经网络参数-----#####
+classify_model: assets/tiny_resnet.onnx
+inference_backend: openvino # openvino / tensorrt；切换时同时修改模型路径和颜色顺序
+yolov5_model_path: assets/yolov5.xml
+# TensorRT 配置：将 inference_backend 改为 tensorrt，并替换上面的模型路径。
+# yolov5_model_path: assets/0526.engine # 需在本机生成，并以 -DENABLE_TENSORRT=ON 编译
+# yolov5_color_order: [blue, red, gray, purple] # 0526 模型；切回 yolov5.xml 时删除此项
+cuda_device: 0 # TensorRT 使用的 CUDA 设备编号
+# 以下 device / performance_mode 仅用于 OpenVINO。
+# CPU is the stable real-time default when GNOME shares the Intel iGPU.
+# Set to GPU only in headless mode or with a dedicated GPU.
+device: GPU
+# Number of reusable OpenVINO requests kept in flight by YOLO and MultiThreadDetector.
+infer_request_buffer_num: 2
+performance_mode: THROUGHPUT # THROUGHPUT / LATENCY
+min_confidence: 0.8
+use_traditional: true
+
+dynamic_roi:
+  enabled: false
+  expand_ratio: 1.4
+  base_expand_ratio: 3.0
+  net_ratio: 1.0
+  lost_time: 0.5
+
+#####-----传统方法参数-----#####
+threshold: 150
+max_angle_error: 45 # degree
+min_lightbar_ratio: 1.5
+max_lightbar_ratio: 20
+min_lightbar_length: 8
+min_armor_ratio: 1
+max_armor_ratio: 5
+max_side_ratio: 1.5
+max_rectangular_error: 25 # degree
+
+#####-----tracker参数-----#####
+min_detect_count: 5
+max_temp_lost_count: 25
+outpost_max_temp_lost_count: 75
+armor_association:
+  enabled: true
+  center_gate_px: 100.0
+  corner_gate_px: 140.0
+  angle_gate_rad: 0.8
+  perimeter_ratio_gate: 0.6
+  image_observation:
+    enabled: true
+    point_sigma_px: 8.0
+  pnp_observation:
+    point_sigma_px: 8.0
+    angle_prior_rad: 0.15
+
+#####-----planner 瞄准/弹道参数（原 aimer，2026-10-03 并入）-----#####
+yaw_offset: 0.0   # degree，向左为正（待哨兵实车标定微调）
+pitch_offset: 0.0 # degree，向上为正（待哨兵实车标定微调）
+gap_preaim_enabled: true # 空窗来板边界预瞄；预瞄仅控制，不发弹
+comming_angle: 50 # degree
+leaving_angle: 40 # degree
+decision_speed: 7.5 # rad/s
+launch_delay_time: 0.15 # s 从规划时刻到弹丸出膛的额外延迟补偿，不含弹丸飞行时间
+
+#####-----planner 开火参数（原 shooter，2026-10-03 并入）-----#####
+first_tolerance: 3 # 近距离低速射击容差，degree
+first_tolerance_high_speed: 6 # 近距离高速射击容差，degree
+second_tolerance: 2 # 远距离低速射击容差，degree
+second_tolerance_high_speed: 3 # 远距离高速射击容差，degree
+fire_directional_tolerance_enabled: true # 同板预测 yaw 方向：后侧收紧、前侧保留基础额度
+fire_lag_tolerance_ratio: 0.5 # 后侧 yaw 容差 / 基础容差；方向未知时两侧均收紧
+fire_direction_min_yaw_rate: 0.03 # rad/s，可信局部运动低于此值按静止对称窗口处理
+judge_distance: 2 # 距离判断阈值
+auto_fire: true # 是否由自瞄控制射击
+
+# 以下 camera_upside_down、内参与手眼外参为沿用 heavy_robot.yaml 的 zyx_neg_x 占位值，
+# 完成哨兵相机内参及手眼标定后需替换。
+camera_name: "hikrobot"
+exposure_ms: 3.8
+gain: 16.9
+frame_rate: 250
+vid_pid: "2bdf:0001"
+camera_upside_down: true # 相机倒置安装时设为 true（图像旋转 180°，内外参需在同一设置下重新标定）
+
+#  1  0  0
+#  0  1  0
+#  0  0  1
+gimbal_frame: "zyx_neg_x" # 与 qingyu IMU 内旋 Z-Y-X 姿态解算对齐 (-X前,+Y右,+Z上,Z-Y-X)
+R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+# 重投影误差: 0.0580px
+camera_matrix: [1824.7578348256588, 0, 750.93817659222975, 0, 1824.7444343770292, 533.99643120717565, 0, 0, 1]
+distort_coeffs: [-0.071676848587475833, 0.12672986015683099, 0.0011410005853450189, 0.0010414254723193099, 0]
+
+# 相机同理想情况的偏角: yaw-178.39 pitch-0.78 roll-0.10 degree
+R_camera2gimbal: [0.028384588577661463, 0.013715135028942152, -0.99950298158755624, 0.99959565425612151, 0.0012972224916552033, 0.028405020790052544, 0.0016861564438271418, -0.9999051016396231, -0.013672768245747147]
+t_camera2gimbal: [-0.15734501172548396, -0.043702989753789188, 7.6007336887855102e-05]
+
+#####-----gimbal参数-----#####
+gimbal_transport: "ethercat"          # "serial" | "ethercat"
+com_port: "/dev/gimbal"               # 仅 serial 使用
+baudrate: 460800                      # 仅 serial 使用
+ethercat:
+  shm_name: "/dust_vision_mailbox"    # 与 qingyu (trd_vision.cpp 默认值) 一致的 POSIX 共享内存名称
+  default_bullet_speed: 23.0          # 哨兵 17 mm 默认弹速 (m/s)，qingyu 未携带弹速(0)时回退此值
+  stale_timeout_ms: 500               # 断流超时后自动重新打开共享内存
+
+#####-----Foxglove-----#####
+# 仅当 runtime.foxglove 为 true 时生效：启用开关在 runtime 段，监听与编码参数在这里
+foxglove:
+  host: "127.0.0.1"   # 监听地址
+  port: 8766          # 图像端口；data_port 为 0 时同时承载遥测
+  data_port: 0        # 非 0 时遥测走独立端口，与图像互不抢占带宽
+  fps: 30             # 图像发布帧率上限，超出的帧直接丢弃、不排队
+  scale: 1.0          # 发布前缩放系数 (0,1]
+  sched: auto         # 发布线程降级让出 CPU 给推理 (auto/off)
+  jpeg_quality: 40    # JPEG 质量 (1-100)
+
+#####-----planner TinyMPC-----#####
+mpc_mode: measured_state # measured_state / reference_smoothing (position-only MCU)
+fire_thresh: 0.02 # rad，|目标转速| <= decision_speed 时的 MPC 跟踪误差阈值
+fire_thresh_high_speed: 0.04 # rad，|目标转速| > decision_speed 时的 MPC 跟踪误差阈值
+
+max_yaw_acc: 100
+mpc_cost_yaw:
+  scales: [0.1, 1.0, 10.0] # rad, rad/s, rad/s²
+  weights: [25.0, 0.05, 0.15]
+
+max_pitch_acc: 50
+mpc_cost_pitch:
+  scales: [0.1, 1.0, 10.0] # rad, rad/s, rad/s²
+  weights: [15.0, 0.05, 0.2]

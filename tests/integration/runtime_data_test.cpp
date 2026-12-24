@@ -42,6 +42,8 @@ void check_config(const std::string & config_path, const std::filesystem::path &
   assert(config.detector.postprocess.detector.classifier.model_path ==
          yaml["classify_model"].as<std::string>());
   assert(config.runtime.plan_timeout.count() == yaml["runtime"]["plan_timeout_ms"].as<int>());
+  assert(config.runtime.disable_send == yaml["runtime"]["disable_send"].as<bool>());
+  assert(config.gimbal.disable_send == config.runtime.disable_send);
   assert(config.visualization.headless == yaml["runtime"]["headless"].as<bool>());
   assert(config.planner.yaw.max_acc == yaml["max_yaw_acc"].as<double>());
   assert(config.planner.pitch.max_acc == yaml["max_pitch_acc"].as<double>());
@@ -52,6 +54,20 @@ void check_config(const std::string & config_path, const std::filesystem::path &
   assert(config.planner.fire_directional_tolerance_enabled);
   assert(saved["fire_directional_tolerance_enabled"].as<bool>());
   assert(config.planner.fire_lag_tolerance_ratio == 0.5);
+
+  {
+    auto disable_send_yaml = YAML::Clone(yaml);
+    disable_send_yaml["runtime"]["disable_send"] = true;
+    const auto disable_send_path = invalid_path.parent_path() / "disable_send_runtime.yaml";
+    {
+      std::ofstream output(disable_send_path);
+      output << disable_send_yaml;
+    }
+    const auto disabled_config = load_application_config(disable_send_path);
+    std::filesystem::remove(disable_send_path);
+    assert(disabled_config.runtime.disable_send);
+    assert(disabled_config.gimbal.disable_send);
+  }
 
   {
     std::ofstream output(invalid_path);

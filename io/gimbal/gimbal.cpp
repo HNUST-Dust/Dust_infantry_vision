@@ -76,7 +76,7 @@ Gimbal::Gimbal(const std::string & config_path, bool simulate)
 
 Gimbal::Gimbal(const GimbalConfig & config)
     : transport_(config.transport), frame_(config.frame), ethercat_config_(config.ethercat),
-      simulate_(config.simulate)
+      simulate_(config.simulate), disable_send_(config.disable_send)
 {
   if (simulate_) {
     state_.bullet_speed = 23.0F;
@@ -85,6 +85,10 @@ Gimbal::Gimbal(const GimbalConfig & config)
     tools::logger()->warn("[Gimbal] Using simulated feedback and serial output.");
     return;
   }
+
+  if (disable_send_)
+    tools::logger()->warn(
+      "[Gimbal] Send disabled (disable_send=true); commands will not be transmitted.");
 
   if (transport_ == GimbalTransport::ethercat) {
     state_.bullet_speed = ethercat_config_.default_bullet_speed;
@@ -227,7 +231,7 @@ void Gimbal::publish_ethercat_relative(bool control, bool fire, float delta_yaw,
                                        float yaw_acc, float delta_pitch, float pitch_vel,
                                        float pitch_acc)
 {
-  if (simulate_ || transport_ != GimbalTransport::ethercat)
+  if (simulate_ || disable_send_ || transport_ != GimbalTransport::ethercat)
     return;
 
   ethercat::protocol::VisionCommand cmd{};
@@ -248,7 +252,7 @@ void Gimbal::publish_ethercat_relative(bool control, bool fire, float delta_yaw,
 
 void Gimbal::send_absolute(bool control, bool fire, float absolute_yaw, float absolute_pitch)
 {
-  if (simulate_ || transport_ != GimbalTransport::ethercat)
+  if (simulate_ || disable_send_ || transport_ != GimbalTransport::ethercat)
     return;
 
   float imu_yaw = 0.0F;
@@ -285,7 +289,7 @@ void Gimbal::send(io::VisionToGimbal VisionToGimbal)
   tx_data_.crc16 = tools::get_crc16(reinterpret_cast<uint8_t *>(&tx_data_),
                                     sizeof(tx_data_) - sizeof(tx_data_.crc16));
 
-  if (simulate_)
+  if (simulate_ || disable_send_)
     return;
 
   if (transport_ == GimbalTransport::ethercat) {
@@ -315,7 +319,7 @@ void Gimbal::send(bool control, bool fire, float yaw, float yaw_vel, float yaw_a
   tx_data_.crc16 = tools::get_crc16(reinterpret_cast<uint8_t *>(&tx_data_),
                                     sizeof(tx_data_) - sizeof(tx_data_.crc16));
 
-  if (simulate_)
+  if (simulate_ || disable_send_)
     return;
 
   if (transport_ == GimbalTransport::ethercat) {

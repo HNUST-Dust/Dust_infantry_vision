@@ -167,5 +167,24 @@ int main(int argc, char ** argv)
   assert(std::fabs(zyx_gimbal.feedback().state.bullet_speed - 22.8F) < 1e-3F);
   assert(zyx_gimbal.feedback().state.enemy_color == 1U);
 
+  // Verify disable_send keeps receiving feedback while suppressing all command writes.
+  const std::string muted_shm = "/dust_ethercat_muted_test_" + std::to_string(getpid());
+  io::GimbalConfig muted_config = config;
+  muted_config.disable_send = true;
+  muted_config.ethercat.shm_name = muted_shm;
+  io::ethercat::Mailbox muted_owner(muted_shm, io::ethercat::Mailbox::Role::owner);
+  io::Gimbal muted_gimbal(muted_config);
+  publish_pose(muted_owner, zxy_quat(0.12, -0.04, 0.0), 0.1F, -0.2F, 23.0F, 2U);
+  assert(wait_until([&] { return muted_gimbal.feedback().valid; }, 1000ms));
+  muted_gimbal.send(true, true, 0.2F, 0.1F, 0.05F, -0.1F, 0.0F, 0.0F);
+  muted_gimbal.send_absolute(true, true, 0.3F, 0.1F);
+  io::VisionToGimbal raw_cmd{};
+  raw_cmd.mode = 2;
+  raw_cmd.yaw = 0.2F;
+  muted_gimbal.send(raw_cmd);
+  io::ethercat::protocol::VisionCommand muted_cmd{};
+  std::uint32_t muted_seq = 0U;
+  assert(!muted_owner.read_command(muted_cmd, muted_seq));
+
   return 0;
 }

@@ -5,6 +5,7 @@ enemy_color: "blue"
 runtime:
   io_backend: talos       # 使用 Talos 模拟器图像、云台反馈与控制接口
   simulate_gimbal: false # Talos 提供云台反馈，无需额外启用虚拟云台
+  disable_send: false     # 调试开关：仅接收姿态反馈与运行规划，不向控制端发送任何指令（默认 false）
   headless: true          # 关闭检测可视化与窗口事件
   verbose_ekf: false      # 每帧输出 EKF 11 维状态
   foxglove: true         # 启用 Foxglove 图像与遥测推送

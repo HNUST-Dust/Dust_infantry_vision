@@ -19,6 +19,7 @@ struct RuntimeConfig
 {
   bool talos_backend = false;
   bool simulate_gimbal = false;
+  bool disable_send = false;
   bool verbose_ekf = false;
   std::chrono::milliseconds fire_timeout{30};
   std::chrono::milliseconds control_timeout{80};

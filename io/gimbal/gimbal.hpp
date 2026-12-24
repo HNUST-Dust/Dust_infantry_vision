@@ -121,6 +121,7 @@ struct GimbalConfig
   uint32_t baudrate = 460800;
   bool skip_crc = false;
   bool simulate = false;
+  bool disable_send = false;
   EthercatConfig ethercat;
 
   static GimbalConfig parse(const tools::YamlConfig & yaml);
@@ -169,6 +170,7 @@ private:
   GimbalToVision rx_data_;
   VisionToGimbal tx_data_;
   bool simulate_ = false;
+  bool disable_send_ = false;
   bool skip_crc_ = false;
   GimbalMode mode_ = GimbalMode::IDLE;
   GimbalState state_{};

@@ -76,6 +76,10 @@ int run(const RuntimeOptions & options)
   }
 
   const auto & runtime_config = config.runtime;
+  if (runtime_config.disable_send)
+    tools::logger()->warn(
+      "[Runtime] Control output disabled (runtime.disable_send=true); no commands will be sent to "
+      "controller.");
   const bool headless = config.visualization.headless;
   config.visualization.window_name = options.window_name;
   visualization::RuntimeVisualizer visualizer(config.visualization);
@@ -276,35 +280,37 @@ int run(const RuntimeOptions & options)
 
       // mode=2 carries host permission. MCU trigger timing depends on the firmware.
       const auto sent_at = std::chrono::steady_clock::now();
+      if (!runtime_config.disable_send) {
 #ifdef DUST_ENABLE_SIMULATOR
-      if (talos_backend) {
-        const float distance_m = plan.control ? update.distance_m : -1.0F;
-        const double absolute_yaw = plan.control ? plan.absolute_yaw : feedback.state.yaw;
-        const double absolute_pitch = plan.control ? plan.absolute_pitch : feedback.state.pitch;
-        // Talos consumes an absolute solver target; the hardware planner command is relative.
-        const float pitch_deg = static_cast<float>(-(90.0 + absolute_pitch * 57.29577951308232));
-        const int result = talos->send(static_cast<float>(absolute_yaw * 57.29577951308232),
-                                       pitch_deg, distance_m, plan.control && plan.fire);
-        if (result != 0)
-          tools::logger()->error("[Talos] command write failed: {}", result);
-      } else if (gimbal.uses_absolute_target()) {
-        const float absolute_yaw =
-          static_cast<float>(plan.control ? plan.absolute_yaw : feedback.state.yaw);
-        const float absolute_pitch =
-          static_cast<float>(plan.control ? plan.absolute_pitch : feedback.state.pitch);
-        gimbal.send_absolute(plan.control, plan.fire, absolute_yaw, absolute_pitch);
-      } else {
+        if (talos_backend) {
+          const float distance_m = plan.control ? update.distance_m : -1.0F;
+          const double absolute_yaw = plan.control ? plan.absolute_yaw : feedback.state.yaw;
+          const double absolute_pitch = plan.control ? plan.absolute_pitch : feedback.state.pitch;
+          // Talos consumes an absolute solver target; the hardware planner command is relative.
+          const float pitch_deg = static_cast<float>(-(90.0 + absolute_pitch * 57.29577951308232));
+          const int result = talos->send(static_cast<float>(absolute_yaw * 57.29577951308232),
+                                         pitch_deg, distance_m, plan.control && plan.fire);
+          if (result != 0)
+            tools::logger()->error("[Talos] command write failed: {}", result);
+        } else if (gimbal.uses_absolute_target()) {
+          const float absolute_yaw =
+            static_cast<float>(plan.control ? plan.absolute_yaw : feedback.state.yaw);
+          const float absolute_pitch =
+            static_cast<float>(plan.control ? plan.absolute_pitch : feedback.state.pitch);
+          gimbal.send_absolute(plan.control, plan.fire, absolute_yaw, absolute_pitch);
+        } else {
 #else
-      if (gimbal.uses_absolute_target()) {
-        const float absolute_yaw =
-          static_cast<float>(plan.control ? plan.absolute_yaw : feedback.state.yaw);
-        const float absolute_pitch =
-          static_cast<float>(plan.control ? plan.absolute_pitch : feedback.state.pitch);
-        gimbal.send_absolute(plan.control, plan.fire, absolute_yaw, absolute_pitch);
-      } else {
+        if (gimbal.uses_absolute_target()) {
+          const float absolute_yaw =
+            static_cast<float>(plan.control ? plan.absolute_yaw : feedback.state.yaw);
+          const float absolute_pitch =
+            static_cast<float>(plan.control ? plan.absolute_pitch : feedback.state.pitch);
+          gimbal.send_absolute(plan.control, plan.fire, absolute_yaw, absolute_pitch);
+        } else {
 #endif
-        gimbal.send(plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch,
-                    plan.pitch_vel, plan.pitch_acc);
+          gimbal.send(plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch,
+                      plan.pitch_vel, plan.pitch_acc);
+        }
       }
 
       send_sample.mode = plan.mode();
@@ -561,18 +567,20 @@ int run(const RuntimeOptions & options)
     send_thread.join();
   if (telemetry_thread.joinable())
     telemetry_thread.join();
+  if (!runtime_config.disable_send) {
 #ifdef DUST_ENABLE_SIMULATOR
-  if (talos_backend)
-    talos->send(0.0F, -90.0F, -1.0F, false);
-  else if (gimbal.uses_absolute_target())
-    gimbal.send_absolute(false, false, 0.0F, 0.0F);
-  else
+    if (talos_backend)
+      talos->send(0.0F, -90.0F, -1.0F, false);
+    else if (gimbal.uses_absolute_target())
+      gimbal.send_absolute(false, false, 0.0F, 0.0F);
+    else
 #else
-  if (gimbal.uses_absolute_target())
-    gimbal.send_absolute(false, false, 0.0F, 0.0F);
-  else
+    if (gimbal.uses_absolute_target())
+      gimbal.send_absolute(false, false, 0.0F, 0.0F);
+    else
 #endif
-    gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+      gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+  }
 
   return 0;
 }

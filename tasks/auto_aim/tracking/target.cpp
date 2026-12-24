@@ -72,20 +72,24 @@ void Target::predict(std::chrono::steady_clock::time_point t)
 
 void Target::predict(double dt)
 {
+  constexpr double vz_decay_tau_s = 0.2;
+  const double vz_decay =
+    (armor_num_ == 4) ? std::exp(-std::max(0.0, dt) / vz_decay_tau_s) : 1.0;
+
   // 状态转移矩阵
   // clang-format off
   Eigen::MatrixXd F{
-    {1, dt,  0,  0,  0,  0,  0,  0,  0,  0,  0},
-    {0,  1,  0,  0,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  1, dt,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  0,  1,  0,  0,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  1, dt,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  0,  1,  0,  0,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  1, dt,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  1,  0,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  1,  0,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  0},
-    {0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1}
+    {1, dt,  0,  0,  0,       0,  0,  0,  0,  0,  0},
+    {0,  1,  0,  0,  0,       0,  0,  0,  0,  0,  0},
+    {0,  0,  1, dt,  0,       0,  0,  0,  0,  0,  0},
+    {0,  0,  0,  1,  0,       0,  0,  0,  0,  0,  0},
+    {0,  0,  0,  0,  1,      dt,  0,  0,  0,  0,  0},
+    {0,  0,  0,  0,  0, vz_decay,  0,  0,  0,  0,  0},
+    {0,  0,  0,  0,  0,       0,  1, dt,  0,  0,  0},
+    {0,  0,  0,  0,  0,       0,  0,  1,  0,  0,  0},
+    {0,  0,  0,  0,  0,       0,  0,  0,  1,  0,  0},
+    {0,  0,  0,  0,  0,       0,  0,  0,  0,  1,  0},
+    {0,  0,  0,  0,  0,       0,  0,  0,  0,  0,  1}
   };
   // clang-format on
 
@@ -99,23 +103,25 @@ void Target::predict(double dt)
     v1 = 10;   // 加速度方差
     v2 = 100;  // 角加速度方差
   }
+  // 4装甲板地面目标垂向加速度方差远小于水平方向，避免切板高度差泄漏进 vz
+  const double vz_var = (armor_num_ == 4) ? 0.1 : v1;
   auto a = dt * dt * dt * dt / 4;
   auto b = dt * dt * dt / 2;
   auto c = dt * dt;
   // 预测过程噪声偏差的方差
   // clang-format off
   Eigen::MatrixXd Q{
-    {a * v1, b * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {b * v1, c * v1,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, a * v1, b * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0, b * v1, c * v1,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, a * v1, b * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0, b * v1, c * v1,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, a * v2, b * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0, b * v2, c * v2, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0},
-    {     0,      0,      0,      0,      0,      0,      0,      0, 0, 0, 0}
+    {a * v1, b * v1,      0,      0,          0,          0,      0,      0, 0, 0, 0},
+    {b * v1, c * v1,      0,      0,          0,          0,      0,      0, 0, 0, 0},
+    {     0,      0, a * v1, b * v1,          0,          0,      0,      0, 0, 0, 0},
+    {     0,      0, b * v1, c * v1,          0,          0,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0, a * vz_var, b * vz_var,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0, b * vz_var, c * vz_var,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0,          0,          0, a * v2, b * v2, 0, 0, 0},
+    {     0,      0,      0,      0,          0,          0, b * v2, c * v2, 0, 0, 0},
+    {     0,      0,      0,      0,          0,          0,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0,          0,          0,      0,      0, 0, 0, 0},
+    {     0,      0,      0,      0,          0,          0,      0,      0, 0, 0, 0}
   };
   // clang-format on
 
@@ -422,15 +428,19 @@ void Target::apply_state_limits(int id, const Armor * armor)
     distance = std::sqrt(tools::square(armor_xyz[0]) + tools::square(armor_xyz[1]));
   }
 
-  // 仅4装甲板目标：将 r 和 r+l 约束在绝对物理范围内
+  // 仅4装甲板目标：将 r、r+l、vz、h 约束在物理范围内
   if (armor_num_ == 4) {
-    constexpr double r_min = 0.05;  // 最小 5cm
-    constexpr double r_max = 0.50;  // 最大 50cm
+    constexpr double r_min = 0.05;     // 最小 5cm
+    constexpr double r_max = 0.50;     // 最大 50cm
+    constexpr double vz_limit = 0.5;   // 地面目标最大垂向速度 0.5 m/s
+    constexpr double h_limit = 0.15;   // 高低装甲板最大高度差 ±15cm
     ekf_.x[8] = std::clamp(ekf_.x[8], r_min, r_max);
     // 确保 r+l（第二半径）也在合理范围内
     double r2 = ekf_.x[8] + ekf_.x[9];
     r2 = std::clamp(r2, r_min, r_max);
     ekf_.x[9] = r2 - ekf_.x[8];
+    ekf_.x[5] = std::clamp(ekf_.x[5], -vz_limit, vz_limit);
+    ekf_.x[10] = std::clamp(ekf_.x[10], -h_limit, h_limit);
   }
 
   // 前哨站旋转中心高度固定，ID 切换不应产生 z 方向速度

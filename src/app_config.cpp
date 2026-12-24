@@ -22,6 +22,7 @@ RuntimeConfig parse_runtime(const tools::YamlConfig & yaml)
 #endif
 
   config.simulate_gimbal = runtime.get("simulate_gimbal", false);
+  config.disable_send = runtime.get("disable_send", false);
   config.verbose_ekf = runtime.get("verbose_ekf", false);
   const auto timeout = [&](const char * field, std::chrono::milliseconds fallback) {
     const auto value = runtime.get(field, static_cast<int>(fallback.count()));
@@ -56,6 +57,7 @@ ApplicationConfig load_application_config(const std::filesystem::path & path)
   } else {
     config.gimbal = io::GimbalConfig::parse(yaml);
   }
+  config.gimbal.disable_send = config.runtime.disable_send;
   return config;
 }
 }  // namespace auto_aim::runtime

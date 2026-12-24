@@ -266,6 +266,7 @@ source /opt/intel/openvino_2024.6.0/setupvars.sh
 | --- | --- | --- |
 | `runtime.io_backend` | `hardware` | `hardware`（实机相机/云台）或 `talos`（需 `ENABLE_SIMULATOR=ON`） |
 | `runtime.simulate_gimbal` | `false` | 使用虚拟云台姿态与模拟串口输出，不依赖真机云台 |
+| `runtime.disable_send` | `false` | 调试开关：保持接收姿态反馈与规划/遥测运行，但不向控制端发送任何控制指令 |
 | `runtime.headless` | `false` | 关闭本地 OpenCV 窗口与事件；无桌面/开机自启必须设为 `true` |
 | `runtime.verbose_ekf` | `false` | 每帧打印 EKF 11 维状态（高帧率下日志量很大） |
 | `runtime.foxglove` | `false` | 启用 Foxglove 图像与遥测推送（需 `ENABLE_FOXGLOVE_VISION=ON`） |
@@ -302,10 +303,10 @@ sudo /home/nuc/igh-ecat/Heavy_Robot/build/heavy_robot -c 600
 sudo systemctl stop infantry.service
 
 # 2. 仅测通信与 IMU/姿态反馈（默认 control=false，不控云台）
-sudo -E ./build-ninja/gimbal_test configs/heavy_robot.yaml
+sudo -E ./build-ninja/gimbal_test configs/robot.yaml
 
 # 如需测试下发控制指令（示例：yaw 相对初始角偏移 0.05 rad）
-# sudo -E ./build-ninja/gimbal_test configs/heavy_robot.yaml -c --yaw_delta=0.05 --pitch_delta=0.0
+# sudo -E ./build-ninja/gimbal_test configs/robot.yaml -c --yaw_delta=0.05 --pitch_delta=0.0
 
 # 3. 按 Ctrl+C 结束测试后，按需恢复视觉服务
 sudo systemctl start infantry.service
@@ -314,7 +315,7 @@ sudo systemctl start infantry.service
 4. **手动启动视觉主程序**（需先确认已加载 OpenVINO 环境且 `infantry.service` 已停止）：
 
 ```bash
-sudo -E ./build-ninja/infantry configs/heavy_robot.yaml
+sudo -E ./build-ninja/infantry configs/robot.yaml
 ```
 
 ---
