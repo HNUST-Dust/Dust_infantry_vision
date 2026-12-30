@@ -1,0 +1,27 @@
+[Unit]
+Description=DUST Wheel-Leg Infantry Vision (Auto-Aim)
+After=local-fs.target dust-full-robot.service
+Wants=dust-full-robot.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=wbr-infantry
+Group=wbr-infantry
+CPUAffinity=0 4 5 6
+WorkingDirectory=/home/wbr-infantry/Dust_infantry_vision
+Environment="LD_LIBRARY_PATH=/opt/intel/openvino_2024.6.0/runtime/lib/intel64:/opt/intel/openvino_2024.6.0/runtime/3rdparty/tbb/lib:/opt/MVS/lib/64:/opt/MVS/lib/32"
+Environment="MVCAM_SDK_PATH=/opt/MVS"
+Environment="MVCAM_COMMON_RUNENV=/opt/MVS/lib"
+Environment="MVCAM_SOFTWARE_LIBENV=/opt/MVS/lib"
+Environment="MVCAM_GENICAM_CLPROTOCOL=/opt/MVS/lib/CLProtocol"
+Environment="ALLUSERSPROFILE=/opt/MVS/MVFG"
+ExecStartPre=/home/wbr-infantry/Dust_infantry_vision/systemd/wait-camera.sh /home/wbr-infantry/Dust_infantry_vision/configs/wbr_infantry.yaml
+ExecStart=/home/wbr-infantry/Dust_infantry_vision/build-ninja/infantry /home/wbr-infantry/Dust_infantry_vision/configs/wbr_infantry.yaml
+KillSignal=SIGINT
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

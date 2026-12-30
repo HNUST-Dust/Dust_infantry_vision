@@ -63,6 +63,7 @@ __pycache__/
 # Local calibration captures (never commit)
 assets/img_with_q/
 assets/img_with_q_synced/
+assets/img_with_q_wbr/
 
 # TensorRT engines are generated locally for each GPU/runtime environment.
 assets/*.engine
