@@ -1,7 +1,6 @@
 [Unit]
 Description=DUST Wheel-Leg Infantry Vision (Auto-Aim)
-After=local-fs.target dust-full-robot.service
-Wants=dust-full-robot.service
+After=local-fs.target multi-user.target
 StartLimitIntervalSec=0
 
 [Service]
