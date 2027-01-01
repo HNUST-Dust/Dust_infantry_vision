@@ -41,16 +41,25 @@ public:
                           std::optional<cv::Rect> roi_override = std::nullopt,
                           std::optional<cv::Rect> light_roi = std::nullopt);
 
+  NetDetector::PreparedInput prepare_input(const cv::Mat & img, NetDetector::InputBuffer & buffer,
+                                           std::optional<cv::Rect> roi_override = std::nullopt,
+                                           bool clone_source = true) const;
+
   // Returns no request when the bounded request pool is busy, so callers can drop stale frames.
   NetDetector::TicketPtr try_start_async(const cv::Mat & img,
                                          std::optional<cv::Rect> roi_override = std::nullopt,
                                          bool clone_source = true);
+
+  NetDetector::TicketPtr try_start_async(NetDetector::PreparedInput & prepared);
 
   std::list<Armor> postprocess(const NetDetector::TicketPtr & ticket, int frame_count = -1,
                                std::optional<cv::Rect> light_roi = std::nullopt,
                                double * wait_ms = nullptr);
 
   cv::Mat source(const NetDetector::TicketPtr & ticket) const;
+
+  bool wait_for_slot(const std::function<bool()> & should_stop) const;
+  void notify_slot_waiters() const noexcept;
 
   std::size_t request_capacity() const;
 

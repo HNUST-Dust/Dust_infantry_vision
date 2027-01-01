@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +32,22 @@ public:
     int cuda_device = 0;
   };
 
+  struct InputBuffer
+  {
+    cv::Mat data;
+    int last_resized_width = 0;
+    int last_resized_height = 0;
+  };
+
+  struct PreparedInput
+  {
+    cv::Mat source;
+    InputBuffer input_buf;
+    double scale = 1.0;
+    cv::Rect roi;
+    bool has_roi = false;
+  };
+
   struct Result
   {
     cv::Mat source;
@@ -52,6 +69,11 @@ public:
 
     Ticket(const Ticket &) = delete;
     Ticket & operator=(const Ticket &) = delete;
+
+    const cv::Mat & source() const noexcept
+    {
+      return source_;
+    }
 
   private:
     friend class NetDetector;
@@ -75,14 +97,30 @@ public:
 
   explicit NetDetector(Config config);
 
+  // Resizes and zero-pads an image into a reusable InputBuffer off the inference critical path.
+  PreparedInput prepare_input(const cv::Mat & image, bool clone_source, InputBuffer & buffer,
+                              std::optional<cv::Rect> roi_override = std::nullopt) const;
+
   // Returns no ticket when every request is in flight. Suitable for a low-latency capture loop.
   TicketPtr try_start_async(const cv::Mat & image, bool clone_source,
                             std::optional<cv::Rect> roi_override = std::nullopt);
 
+  // Starts async inference using a pre-resized input by swapping its buffer with a free slot.
+  // On success, prepared.input_buf receives the slot's previous buffer for recycling.
+  TicketPtr try_start_async(PreparedInput & prepared);
+
   // Waits for a reusable request when synchronous callers need a result.
   TicketPtr start(const cv::Mat & image, std::optional<cv::Rect> roi_override = std::nullopt);
 
-  Result wait(const TicketPtr & ticket) const;
+  // Waits until a request slot is available or should_stop() returns true.
+  // Returns true when a slot is available, false if stopped.
+  bool wait_for_slot(const std::function<bool()> & should_stop) const;
+
+  void notify_slot_waiters() const noexcept;
+
+  // When copy_output is false, Result::output aliases the slot buffer and is valid only while
+  // ticket remains alive.
+  Result wait(const TicketPtr & ticket, bool copy_output = true) const;
 
   std::size_t request_capacity() const;
 

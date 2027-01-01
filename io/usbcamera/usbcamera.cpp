@@ -146,8 +146,6 @@ void USBCamera::open()
     std::this_thread::sleep_for(50ms);
     tools::logger()->info("[{} USB camera] capture thread started ", this->device_name);
     while (!quit_) {
-      std::this_thread::sleep_for(1ms);
-
       cv::Mat img;
       bool success;
       {

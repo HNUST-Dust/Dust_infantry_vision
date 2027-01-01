@@ -621,7 +621,7 @@ void Gimbal::ethercat_read_thread()
       continue;
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
   }
 
   tools::logger()->info("[Gimbal] EtherCAT shared-memory read thread stopped.");

@@ -2,9 +2,11 @@
 #include "src/app_config.hpp"
 #include "src/diagnostics/telemetry.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -30,6 +32,7 @@
 #include "tools/math/math_tools.hpp"
 #include "tools/diagnostics/plotter.hpp"
 #include "tools/concurrency/thread_safe_queue.hpp"
+#include "tools/concurrency/wakeup_signal.hpp"
 
 using namespace std::chrono_literals;
 
@@ -59,6 +62,107 @@ struct PlanUpdate
   uint64_t sequence = 0;
   float distance_m = -1.0F;
   uint64_t plan_id = 0;
+};
+
+// Phase-locks HikRobot software triggers to the GPU inference cycle so each newly exposed frame
+// finishes readout + demosaic + resize just before the next inference slot frees up.
+class PredictiveTriggerScheduler
+{
+public:
+  void on_inference_started(std::chrono::steady_clock::time_point started_at)
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      constexpr double kLeadMarginMs = 0.4;
+      const double delay_ms = std::clamp(ema_infer_ms_ - ema_acq_ms_ - kLeadMarginMs, 0.0, 20.0);
+      scheduled_at_ = started_at + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                     std::chrono::duration<double, std::milli>(delay_ms));
+      has_scheduled_ = true;
+    }
+    cv_.notify_one();
+  }
+
+  void on_inference_completed(double inference_ms)
+  {
+    if (inference_ms <= 0.5 || inference_ms >= 50.0)
+      return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    ema_infer_ms_ = 0.85 * ema_infer_ms_ + 0.15 * inference_ms;
+  }
+
+  void on_frame_submitted(std::chrono::steady_clock::time_point submitted_at)
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (in_flight_) {
+        const double acq_ms =
+          std::chrono::duration<double, std::milli>(submitted_at - last_trigger_at_).count();
+        if (acq_ms > 0.5 && acq_ms < 50.0)
+          ema_acq_ms_ = 0.85 * ema_acq_ms_ + 0.15 * acq_ms;
+      }
+      in_flight_ = false;
+    }
+    cv_.notify_one();
+  }
+
+  void stop()
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stopped_ = true;
+    }
+    cv_.notify_all();
+  }
+
+  void run(io::Camera & camera, const std::atomic<bool> & quit)
+  {
+    while (!quit.load()) {
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (stopped_)
+          break;
+        if (has_scheduled_ && !in_flight_) {
+          const auto deadline = scheduled_at_;
+          cv_.wait_until(lock, deadline, [this] { return stopped_; });
+          if (stopped_)
+            break;
+          if (std::chrono::steady_clock::now() < scheduled_at_)
+            continue;
+          has_scheduled_ = false;
+        } else {
+          // Watchdog for startup, lost USB frames, or camera reconnect.
+          const auto watchdog = std::chrono::steady_clock::now() + 30ms;
+          cv_.wait_until(lock, watchdog,
+                         [this] { return stopped_ || (has_scheduled_ && !in_flight_); });
+          if (stopped_)
+            break;
+          if (has_scheduled_ && !in_flight_)
+            continue;
+        }
+      }
+
+      const auto trigger_at = std::chrono::steady_clock::now();
+      if (camera.trigger()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_trigger_at_ = trigger_at;
+        in_flight_ = true;
+      } else {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait_for(lock, 20ms, [this] { return stopped_; });
+      }
+    }
+  }
+
+private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  double ema_infer_ms_ = 7.8;
+  double ema_acq_ms_ = 5.8;
+  bool in_flight_ = false;
+  bool has_scheduled_ = false;
+  bool stopped_ = false;
+  std::chrono::steady_clock::time_point scheduled_at_{};
+  std::chrono::steady_clock::time_point last_trigger_at_{};
 };
 
 }  // namespace
@@ -113,8 +217,10 @@ int run(const RuntimeOptions & options)
   const auto epoch = std::chrono::steady_clock::time_point{};
   tools::ThreadSafeQueue<TargetUpdate, true> target_queue(1);
   target_queue.push({std::nullopt, epoch, epoch, 0});
+  tools::WakeupSignal target_signal;
   tools::ThreadSafeQueue<PlanUpdate, true> plan_queue(1);
   plan_queue.push({Plan{}, epoch, epoch, epoch, 0.0, 0, -1.0F});
+  tools::WakeupSignal plan_signal;
 
   // 计划线程只读这个原子状态码；直接调 Tracker::state() 会和主循环的 track() 抢同一把锁
   std::atomic<int> tracker_state_code{static_cast<int>(TrackerState::lost)};
@@ -132,6 +238,7 @@ int run(const RuntimeOptions & options)
   auto plan_thread = std::thread([&]() {
     constexpr auto period = 2ms;
     auto next = std::chrono::steady_clock::now();
+    uint64_t target_seen_version = target_signal.version();
     tools::LatencyStats planning_stats;
     auto last_planning_log = next;
     bool unsupported_frame_reported = false;
@@ -189,6 +296,7 @@ int run(const RuntimeOptions & options)
                          planning_ms, update.sequence, distance_m,
                          // observe() below assigns this same planning-cycle ID to the trace.
                          planner_diagnostics.counters().plans + 1});
+        plan_signal.notify();
       }
       planner_diagnostics.observe(plan, update.target.has_value(), planning_ms, generated_at,
                                   source, trace ? &*trace : nullptr);
@@ -207,14 +315,15 @@ int run(const RuntimeOptions & options)
       const auto now = std::chrono::steady_clock::now();
       if (next <= now)
         next = now + period;  // drop missed planning slots; never replay a backlog
-      else
-        std::this_thread::sleep_until(next);
+      if (target_signal.wait_until(next, target_seen_version))
+        next = std::chrono::steady_clock::now();
     }
   });
 
   auto send_thread = std::thread([&]() {
     constexpr auto period = 2ms;
     auto next = std::chrono::steady_clock::now();
+    uint64_t plan_seen_version = plan_signal.version();
     SendTelemetryAccumulator send_accumulator(telemetry_origin);
     while (!quit) {
       const auto update = plan_queue.front();
@@ -317,10 +426,11 @@ int run(const RuntimeOptions & options)
       send_queue.push(send_accumulator.observe(sent_at, send_sample));
 
       next += period;
-      if (next <= now)
-        next = now + period;  // skip missed send slots; do not burst to catch up
-      else
-        std::this_thread::sleep_until(next);
+      const auto sleep_now = std::chrono::steady_clock::now();
+      if (next <= sleep_now)
+        next = sleep_now + period;  // skip missed send slots; do not burst to catch up
+      if (plan_signal.wait_until(next, plan_seen_version))
+        next = std::chrono::steady_clock::now();
     }
   });
 
@@ -403,6 +513,16 @@ int run(const RuntimeOptions & options)
 
   TrackerState last_state = TrackerState::lost;
   auto last_detector_timing_log = std::chrono::steady_clock::now();
+  const bool use_software_trigger = camera && camera->software_trigger_enabled();
+  PredictiveTriggerScheduler trigger_scheduler;
+  std::thread trigger_thread;
+  if (use_software_trigger) {
+    detector.set_inference_start_callback(
+      [&](std::chrono::steady_clock::time_point started_at) {
+        trigger_scheduler.on_inference_started(started_at);
+      });
+    trigger_thread = std::thread([&]() { trigger_scheduler.run(*camera, quit); });
+  }
   auto capture_thread = std::thread([&] {
     bool orientation_was_valid = false;
 #ifdef DUST_ENABLE_SIMULATOR
@@ -460,6 +580,8 @@ int run(const RuntimeOptions & options)
       const auto & q = orientation->q;
       const auto rois = tracker.focus_rois(image.size(), timestamp, solver.R_gimbal2world(q));
       detector.submit(image, timestamp, rois.net, rois.light, q, capture_ms);
+      if (use_software_trigger)
+        trigger_scheduler.on_frame_submitted(std::chrono::steady_clock::now());
     }
   });
 
@@ -474,6 +596,8 @@ int run(const RuntimeOptions & options)
     auto detection = detector.wait_pop_for(50ms);
     if (!detection || !detection->q)
       continue;
+    if (use_software_trigger && detection->inferred)
+      trigger_scheduler.on_inference_completed(detection->inference_ms);
     detection_timing.push({detection->sequence, detection->timestamp, detection->capture_ms,
                            detection->submit_ms, detection->inference_ms,
                            detection->inference_wait_ms, detection->postprocess_ms,
@@ -509,6 +633,7 @@ int run(const RuntimeOptions & options)
 
     target_queue.push({targets.empty() ? std::nullopt : std::optional<Target>(targets.front()), t,
                        tracker.last_observed_timestamp(), detection->sequence});
+    target_signal.notify();
     const double vision_latency_ms = 1e3 * tools::delta_time(std::chrono::steady_clock::now(), t);
     {
       std::lock_guard<std::mutex> lock(vision_latency_mutex);
@@ -542,6 +667,9 @@ int run(const RuntimeOptions & options)
     }
   }
 
+  trigger_scheduler.stop();
+  if (trigger_thread.joinable())
+    trigger_thread.join();
   if (camera)
     camera->stop();
   detector.close();
@@ -558,9 +686,12 @@ int run(const RuntimeOptions & options)
     target_queue.push({targets.empty() ? std::nullopt : std::optional<Target>(targets.front()),
                        detection->timestamp, tracker.last_observed_timestamp(),
                        detection->sequence});
+    target_signal.notify();
   }
   detector.join();
   quit = true;
+  target_signal.stop();
+  plan_signal.stop();
   if (plan_thread.joinable())
     plan_thread.join();
   if (send_thread.joinable())

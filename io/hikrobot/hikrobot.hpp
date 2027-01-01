@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <opencv2/opencv.hpp>
 #include <string>
 #include <thread>
@@ -16,9 +17,15 @@ namespace io
 class HikRobot : public CameraBase
 {
 public:
-  HikRobot(double exposure_ms, double gain, double frame_rate, const std::string & vid_pid);
+  HikRobot(double exposure_ms, double gain, double frame_rate, const std::string & vid_pid,
+           bool software_trigger = false);
   ~HikRobot() override;
   void read(cv::Mat & img, std::chrono::steady_clock::time_point & timestamp) override;
+  bool trigger() override;
+  bool software_trigger_enabled() const override
+  {
+    return software_trigger_;
+  }
   void stop() override;
 
 private:
@@ -31,10 +38,12 @@ private:
   double exposure_us_;
   double gain_;
   double frame_rate_;
+  bool software_trigger_ = false;
 
   std::thread daemon_thread_;
   std::atomic<bool> daemon_quit_;
 
+  std::mutex handle_mutex_;
   void * handle_ = nullptr;
   std::thread capture_thread_;
   std::atomic<bool> capturing_;

@@ -6,9 +6,11 @@ using namespace std::chrono_literals;
 
 namespace io
 {
-HikRobot::HikRobot(double exposure_ms, double gain, double frame_rate, const std::string & vid_pid)
-    : exposure_us_(exposure_ms * 1e3), gain_(gain), frame_rate_(frame_rate), daemon_quit_(false),
-      capturing_(false), capture_quit_(false), queue_(1), vid_(-1), pid_(-1)
+HikRobot::HikRobot(double exposure_ms, double gain, double frame_rate, const std::string & vid_pid,
+                   bool software_trigger)
+    : exposure_us_(exposure_ms * 1e3), gain_(gain), frame_rate_(frame_rate),
+      software_trigger_(software_trigger), daemon_quit_(false), capturing_(false),
+      capture_quit_(false), queue_(1), vid_(-1), pid_(-1)
 {
   set_vid_pid(vid_pid);
 
@@ -68,6 +70,16 @@ void HikRobot::read(cv::Mat & img, std::chrono::steady_clock::time_point & times
   timestamp = data->timestamp;
 }
 
+bool HikRobot::trigger()
+{
+  if (!software_trigger_ || !capturing_.load())
+    return false;
+  std::lock_guard<std::mutex> lock(handle_mutex_);
+  if (!handle_ || !capturing_.load())
+    return false;
+  return MV_CC_SetCommandValue(handle_, "TriggerSoftware") == MV_OK;
+}
+
 void HikRobot::capture_start()
 {
   capturing_ = false;
@@ -116,16 +128,63 @@ void HikRobot::capture_start()
     return;
   }
 
-  // Force free-running acquisition; cameras may retain an external trigger mode.
+  // Configure acquisition mode: software trigger for phase-locked capture or free-running.
   set_enum_value("AcquisitionMode", MV_ACQ_MODE_CONTINUOUS);
-  set_enum_value("TriggerMode", MV_TRIGGER_MODE_OFF);
+  if (software_trigger_) {
+    set_enum_value("TriggerMode", MV_TRIGGER_MODE_ON);
+    set_enum_value("TriggerSource", MV_TRIGGER_SOURCE_SOFTWARE);
+  } else {
+    set_enum_value("TriggerMode", MV_TRIGGER_MODE_OFF);
+  }
   set_enum_value("BalanceWhiteAuto", MV_BALANCEWHITE_AUTO_CONTINUOUS);
   set_enum_value("ExposureAuto", MV_EXPOSURE_AUTO_MODE_OFF);
   set_enum_value("GainAuto", MV_GAIN_MODE_OFF);
   set_float_value("ExposureTime", exposure_us_);
   set_float_value("Gain", gain_);
-  set_bool_value("AcquisitionFrameRateEnable", true);
-  set_float_value("AcquisitionFrameRate", frame_rate_);
+  // Switch sensor ADC to 8-bit when supported (e.g. IMX273: 10-bit caps at ~165 fps, 8-bit ~249 fps).
+  const unsigned int adc_ret = MV_CC_SetEnumValueByString(handle_, "ADCBitDepth", "Bits_8");
+  if (adc_ret != MV_OK) {
+    tools::logger()->debug("MV_CC_SetEnumValueByString(\"ADCBitDepth\", \"Bits_8\") returned {:#x}",
+                           adc_ret);
+  }
+
+  // Disable USB3 bandwidth throttling when supported, or maximize the throughput ceiling.
+  if (MV_CC_SetBoolValue(handle_, "DeviceLinkThroughputLimitMode", false) != MV_OK &&
+      MV_CC_SetEnumValueByString(handle_, "DeviceLinkThroughputLimitMode", "Off") != MV_OK) {
+    MVCC_INTVALUE_EX limit = {};
+    if (MV_CC_GetIntValueEx(handle_, "DeviceLinkThroughputLimit", &limit) == MV_OK &&
+        limit.nMax > limit.nCurValue) {
+      MV_CC_SetIntValueEx(handle_, "DeviceLinkThroughputLimit", limit.nMax);
+    }
+  }
+
+  if (software_trigger_) {
+    set_bool_value("AcquisitionFrameRateEnable", false);
+  } else {
+    set_bool_value("AcquisitionFrameRateEnable", true);
+    set_float_value("AcquisitionFrameRate", frame_rate_);
+  }
+
+  MVCC_INTVALUE_EX throughput_limit = {};
+  const bool has_limit =
+    MV_CC_GetIntValueEx(handle_, "DeviceLinkThroughputLimit", &throughput_limit) == MV_OK;
+  MVCC_FLOATVALUE acq_fps = {};
+  const bool has_acq_fps =
+    MV_CC_GetFloatValue(handle_, "AcquisitionFrameRate", &acq_fps) == MV_OK;
+  MVCC_FLOATVALUE resulting_fps = {};
+  if (MV_CC_GetFloatValue(handle_, "ResultingFrameRate", &resulting_fps) == MV_OK) {
+    tools::logger()->info(
+      "HikRobot mode: {}, requested fps: {:.1f}, max fps: {:.1f}, resulting fps: {:.1f}, "
+      "adc_8bit_ok: {}, throughput_limit: {}/{} B/s",
+      software_trigger_ ? "software_trigger" : "free_run", frame_rate_,
+      has_acq_fps ? acq_fps.fMax : -1.0F, resulting_fps.fCurValue, adc_ret == MV_OK,
+      has_limit ? throughput_limit.nCurValue : -1, has_limit ? throughput_limit.nMax : -1);
+  }
+
+  ret = MV_CC_SetGrabStrategy(handle_, MV_GrabStrategy_LatestImagesOnly);
+  if (ret != MV_OK) {
+    tools::logger()->warn("MV_CC_SetGrabStrategy(LatestImagesOnly) failed: {:#x}", ret);
+  }
 
   ret = MV_CC_StartGrabbing(handle_);
   if (ret != MV_OK) {
@@ -139,18 +198,15 @@ void HikRobot::capture_start()
     capturing_ = true;
 
     MV_FRAME_OUT raw = {};
-    MV_CC_PIXEL_CONVERT_PARAM cvt_param = {};
 
     int no_data_count = 0;
     while (!capture_quit_) {
-      std::this_thread::sleep_for(1ms);
-
       unsigned int ret;
       unsigned int nMsec = 100;
 
       ret = MV_CC_GetImageBuffer(handle_, &raw, nMsec);
       if (ret != MV_OK) {
-        if (ret == MV_E_NODATA && ++no_data_count < 10)
+        if (ret == MV_E_NODATA && (software_trigger_ || ++no_data_count < 10))
           continue;
         tools::logger()->warn("MV_CC_GetImageBuffer failed: {:#x} after {} no-data timeouts", ret,
                               no_data_count);
@@ -159,37 +215,34 @@ void HikRobot::capture_start()
       no_data_count = 0;
 
       auto timestamp = std::chrono::steady_clock::now();
-      cv::Mat img(cv::Size(raw.stFrameInfo.nWidth, raw.stFrameInfo.nHeight), CV_8U, raw.pBufAddr);
-
-      cvt_param.nWidth = raw.stFrameInfo.nWidth;
-      cvt_param.nHeight = raw.stFrameInfo.nHeight;
-
-      cvt_param.pSrcData = raw.pBufAddr;
-      cvt_param.nSrcDataLen = raw.stFrameInfo.nFrameLen;
-      cvt_param.enSrcPixelType = raw.stFrameInfo.enPixelType;
-
-      cvt_param.pDstBuffer = img.data;
-      cvt_param.nDstBufferSize = img.total() * img.elemSize();
-      cvt_param.enDstPixelType = PixelType_Gvsp_BGR8_Packed;
-
-      // ret = MV_CC_ConvertPixelType(handle_, &cvt_param);
       const auto & frame_info = raw.stFrameInfo;
-      auto pixel_type = frame_info.enPixelType;
+      const auto pixel_type = frame_info.enPixelType;
       cv::Mat dst_image;
       const static std::unordered_map<MvGvspPixelType, cv::ColorConversionCodes> type_map = {
         {PixelType_Gvsp_BayerGR8, cv::COLOR_BayerGR2RGB},
         {PixelType_Gvsp_BayerRG8, cv::COLOR_BayerRG2RGB},
         {PixelType_Gvsp_BayerGB8, cv::COLOR_BayerGB2RGB},
         {PixelType_Gvsp_BayerBG8, cv::COLOR_BayerBG2RGB}};
-      cv::cvtColor(img, dst_image, type_map.at(pixel_type));
-      img = dst_image;
-
-      queue_.push({img, timestamp});
+      const auto it = type_map.find(pixel_type);
+      if (it != type_map.end()) {
+        cv::Mat raw_img(cv::Size(frame_info.nWidth, frame_info.nHeight), CV_8U, raw.pBufAddr);
+        cv::cvtColor(raw_img, dst_image, it->second);
+      } else if (pixel_type == PixelType_Gvsp_BGR8_Packed) {
+        cv::Mat raw_img(cv::Size(frame_info.nWidth, frame_info.nHeight), CV_8UC3, raw.pBufAddr);
+        dst_image = raw_img.clone();
+      } else {
+        tools::logger()->warn("Unsupported HikRobot pixel type: {:#x}",
+                              static_cast<unsigned int>(pixel_type));
+      }
 
       ret = MV_CC_FreeImageBuffer(handle_, &raw);
       if (ret != MV_OK) {
         tools::logger()->warn("MV_CC_FreeImageBuffer failed: {:#x}", ret);
         break;
+      }
+
+      if (!dst_image.empty()) {
+        queue_.push({std::move(dst_image), timestamp});
       }
     }
 
@@ -200,9 +253,11 @@ void HikRobot::capture_start()
 
 void HikRobot::capture_stop()
 {
+  capturing_ = false;
   capture_quit_ = true;
   if (capture_thread_.joinable())
     capture_thread_.join();
+  std::lock_guard<std::mutex> lock(handle_mutex_);
   if (!handle_)
     return;
 

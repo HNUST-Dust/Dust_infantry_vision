@@ -71,7 +71,7 @@ struct NetDetector::Impl
   struct Slot
   {
     ov::InferRequest infer_request;
-    cv::Mat input;
+    NetDetector::InputBuffer input_buf;
 #ifdef DUST_ENABLE_TENSORRT
     int cuda_device = 0;
     std::unique_ptr<nvinfer1::IExecutionContext> context;
@@ -127,7 +127,7 @@ struct NetDetector::Impl
     slots_.reserve(config_.infer_request_buffer_num);
     for (int i = 0; i < config_.infer_request_buffer_num; ++i) {
       auto slot = std::make_unique<Slot>();
-      slot->input =
+      slot->input_buf.data =
         cv::Mat(config_.input_height, config_.input_width, CV_8UC3, cv::Scalar(0, 0, 0));
       if (config_.backend == "openvino") {
         slot->infer_request = compiled_model_.create_infer_request();
@@ -191,8 +191,10 @@ struct NetDetector::Impl
     }
     if (config_.device == "GPU" || config_.device == "gpu") {
       // Keep inference ahead of desktop/compositor work on the shared iGPU.
+      compile_properties[ov::hint::inference_precision.name()] = ov::element::f16;
       compile_properties[ov::intel_gpu::hint::queue_priority.name()] = ov::hint::Priority::HIGH;
       compile_properties[ov::intel_gpu::hint::queue_throttle.name()] = ov::hint::Priority::LOW;
+      compile_properties[ov::intel_gpu::hint::host_task_priority.name()] = ov::hint::Priority::HIGH;
     }
     compiled_model_ = core_.compile_model(ppp.build(), config_.device, compile_properties);
   }
@@ -275,14 +277,14 @@ struct NetDetector::Impl
       ov::Tensor input_tensor(ov::element::u8,
                               {1, static_cast<std::size_t>(config_.input_height),
                                static_cast<std::size_t>(config_.input_width), 3},
-                              slot.input.data);
+                              slot.input_buf.data.data);
       slot.infer_request.set_input_tensor(input_tensor);
       slot.infer_request.start_async();
       return;
     }
 #ifdef DUST_ENABLE_TENSORRT
     cuda_check(cudaSetDevice(config_.cuda_device), "cudaSetDevice");
-    cv::dnn::blobFromImage(slot.input, slot.chw, 1.0 / 255.0, {}, {}, true, false, CV_32F);
+    cv::dnn::blobFromImage(slot.input_buf.data, slot.chw, 1.0 / 255.0, {}, {}, true, false, CV_32F);
     if (input_type_ == nvinfer1::DataType::kHALF) {
       const int shape[] = {1, 3, config_.input_height, config_.input_width};
       cv::Mat half_input(4, shape, CV_16F, slot.host_input);
@@ -314,12 +316,13 @@ struct NetDetector::Impl
 #endif
   }
 
-  cv::Mat output(std::size_t index)
+  cv::Mat output(std::size_t index, bool copy_output)
   {
     auto & slot = *slots_[index];
 #ifdef DUST_ENABLE_TENSORRT
     if (config_.backend == "tensorrt") {
-      return cv::Mat(output_rows_, output_cols_, CV_32F, slot.host_output).clone();
+      cv::Mat view(output_rows_, output_cols_, CV_32F, slot.host_output);
+      return copy_output ? view.clone() : view;
     }
 #endif
     const auto tensor = slot.infer_request.get_output_tensor(0);
@@ -327,9 +330,9 @@ struct NetDetector::Impl
     if ((shape.size() != 2 && shape.size() != 3) || (shape.size() == 3 && shape[0] != 1)) {
       throw std::runtime_error("NetDetector supports only 2D or single-batch 3D output tensors");
     }
-    return cv::Mat(static_cast<int>(shape[shape.size() - 2]), static_cast<int>(shape.back()),
-                   CV_32F, tensor.data<float>())
-      .clone();
+    cv::Mat view(static_cast<int>(shape[shape.size() - 2]), static_cast<int>(shape.back()), CV_32F,
+                 tensor.data<float>());
+    return copy_output ? view.clone() : view;
   }
 
   cv::Rect resolve_roi(const cv::Mat & image, std::optional<cv::Rect> roi_override) const
@@ -343,6 +346,46 @@ struct NetDetector::Impl
       return *roi_override;
     }
     return {0, 0, image.cols, image.rows};
+  }
+
+  double resize_into_buffer(const cv::Mat & source, const cv::Rect & roi,
+                            NetDetector::InputBuffer & buffer) const
+  {
+    if (buffer.data.empty() || buffer.data.rows != config_.input_height ||
+        buffer.data.cols != config_.input_width || buffer.data.type() != CV_8UC3 ||
+        !buffer.data.isContinuous()) {
+      buffer.data =
+        cv::Mat(config_.input_height, config_.input_width, CV_8UC3, cv::Scalar(0, 0, 0));
+      buffer.last_resized_width = 0;
+      buffer.last_resized_height = 0;
+    }
+
+    const double scale = std::min(static_cast<double>(config_.input_width) / roi.width,
+                                  static_cast<double>(config_.input_height) / roi.height);
+    const int resized_width = std::max(1, static_cast<int>(roi.width * scale));
+    const int resized_height = std::max(1, static_cast<int>(roi.height * scale));
+
+    // Only clear padding strips that were previously written by a larger resized frame.
+    if (resized_width < buffer.last_resized_width) {
+      buffer
+        .data(cv::Rect(resized_width, 0, buffer.last_resized_width - resized_width,
+                       buffer.last_resized_height))
+        .setTo(cv::Scalar(0, 0, 0));
+    }
+    if (resized_height < buffer.last_resized_height) {
+      const int clear_width = std::min(resized_width, buffer.last_resized_width);
+      if (clear_width > 0) {
+        buffer
+          .data(cv::Rect(0, resized_height, clear_width,
+                         buffer.last_resized_height - resized_height))
+          .setTo(cv::Scalar(0, 0, 0));
+      }
+    }
+    buffer.last_resized_width = resized_width;
+    buffer.last_resized_height = resized_height;
+    cv::resize(source(roi), buffer.data(cv::Rect(0, 0, resized_width, resized_height)),
+               {resized_width, resized_height});
+    return scale;
   }
 
   void release(std::size_t slot_index) noexcept
@@ -400,10 +443,72 @@ void NetDetector::Ticket::release() noexcept
 
 NetDetector::NetDetector(Config config) : impl_(std::make_shared<Impl>(std::move(config))) {}
 
+NetDetector::PreparedInput NetDetector::prepare_input(const cv::Mat & image, bool clone_source,
+                                                      InputBuffer & buffer,
+                                                      std::optional<cv::Rect> roi_override) const
+{
+  if (image.empty())
+    throw std::invalid_argument("NetDetector cannot prepare an empty image");
+  if (image.type() != CV_8UC3)
+    throw std::invalid_argument("NetDetector expects a CV_8UC3 BGR image");
+
+  const cv::Rect roi = impl_->resolve_roi(image, roi_override);
+  cv::Mat source = clone_source ? image.clone() : image;
+  const double scale = impl_->resize_into_buffer(source, roi, buffer);
+
+  PreparedInput prepared;
+  prepared.source = std::move(source);
+  prepared.input_buf = std::move(buffer);
+  prepared.scale = scale;
+  prepared.roi = roi;
+  prepared.has_roi = roi_override.has_value();
+  return prepared;
+}
+
 NetDetector::TicketPtr NetDetector::try_start_async(const cv::Mat & image, bool clone_source,
                                                     std::optional<cv::Rect> roi_override)
 {
   return start_impl(image, clone_source, false, roi_override);
+}
+
+NetDetector::TicketPtr NetDetector::try_start_async(PreparedInput & prepared)
+{
+  if (prepared.input_buf.data.empty() ||
+      prepared.input_buf.data.rows != impl_->config_.input_height ||
+      prepared.input_buf.data.cols != impl_->config_.input_width ||
+      prepared.input_buf.data.type() != CV_8UC3 || !prepared.input_buf.data.isContinuous()) {
+    throw std::invalid_argument("PreparedInput has invalid input buffer");
+  }
+
+  std::size_t slot_index;
+  {
+    std::unique_lock<std::mutex> lock(impl_->mutex_);
+    if (impl_->available_slots_.empty())
+      return nullptr;
+    slot_index = impl_->available_slots_.front();
+    impl_->available_slots_.pop_front();
+  }
+
+  bool ticket_owns_slot = false;
+  try {
+    auto & slot = *impl_->slots_[slot_index];
+    std::swap(slot.input_buf, prepared.input_buf);
+    impl_->submit(slot);
+
+    auto * ticket = new Ticket(impl_, slot_index, std::move(prepared.source), prepared.scale,
+                               prepared.roi, prepared.has_roi);
+    ticket_owns_slot = true;
+    return std::shared_ptr<Ticket>(ticket);
+  } catch (...) {
+    if (!ticket_owns_slot) {
+      try {
+        impl_->wait_slot(slot_index);
+      } catch (...) {
+      }
+      impl_->release(slot_index);
+    }
+    throw;
+  }
 }
 
 NetDetector::TicketPtr NetDetector::start(const cv::Mat & image,
@@ -439,17 +544,8 @@ NetDetector::TicketPtr NetDetector::start_impl(const cv::Mat & image, bool clone
   bool ticket_owns_slot = false;
   try {
     cv::Mat source = clone_source ? image.clone() : image;
-    const double scale = std::min(static_cast<double>(impl_->config_.input_width) / roi.width,
-                                  static_cast<double>(impl_->config_.input_height) / roi.height);
-    const int resized_width = std::max(1, static_cast<int>(roi.width * scale));
-    const int resized_height = std::max(1, static_cast<int>(roi.height * scale));
-
-    const int pad_x = 0;
-    const int pad_y = 0;
     auto & slot = *impl_->slots_[slot_index];
-    slot.input.setTo(cv::Scalar(0, 0, 0));
-    cv::resize(source(roi), slot.input(cv::Rect(pad_x, pad_y, resized_width, resized_height)),
-               {resized_width, resized_height});
+    const double scale = impl_->resize_into_buffer(source, roi, slot.input_buf);
     impl_->submit(slot);
 
     auto * ticket =
@@ -470,7 +566,24 @@ NetDetector::TicketPtr NetDetector::start_impl(const cv::Mat & image, bool clone
   }
 }
 
-NetDetector::Result NetDetector::wait(const TicketPtr & ticket) const
+bool NetDetector::wait_for_slot(const std::function<bool()> & should_stop) const
+{
+  std::unique_lock<std::mutex> lock(impl_->mutex_);
+  impl_->slot_available_.wait(lock, [this, &should_stop] {
+    return (should_stop && should_stop()) || !impl_->available_slots_.empty();
+  });
+  return !(should_stop && should_stop()) && !impl_->available_slots_.empty();
+}
+
+void NetDetector::notify_slot_waiters() const noexcept
+{
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex_);
+  }
+  impl_->slot_available_.notify_all();
+}
+
+NetDetector::Result NetDetector::wait(const TicketPtr & ticket, bool copy_output) const
 {
   if (!ticket || ticket->impl_.get() != impl_.get() || ticket->released_) {
     throw std::invalid_argument("Invalid NetDetector ticket");
@@ -483,7 +596,7 @@ NetDetector::Result NetDetector::wait(const TicketPtr & ticket) const
       .count();
   ticket->completed_ = true;
 
-  return {ticket->source_,  impl_->output(ticket->slot_index_),
+  return {ticket->source_,  impl_->output(ticket->slot_index_, copy_output),
           ticket->scale_,   ticket->roi_,
           ticket->has_roi_, wait_ms};
 }

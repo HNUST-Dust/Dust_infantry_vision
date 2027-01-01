@@ -105,8 +105,6 @@ void MindVision::open()
 
     ok_ = true;
     while (!quit_) {
-      std::this_thread::sleep_for(1ms);
-
       auto img = cv::Mat(height_, width_, CV_8UC3);
 
       auto status = CameraGetImageBuffer(handle_, &head, &raw, 100);
@@ -142,6 +140,7 @@ void MindVision::close()
   if (handle_ == -1)
     return;
   CameraUnInit(handle_);
+  handle_ = -1;
 }
 
 void MindVision::set_vid_pid(const std::string & vid_pid)

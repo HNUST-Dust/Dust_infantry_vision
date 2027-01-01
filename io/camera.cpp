@@ -34,6 +34,7 @@ CameraConfig CameraConfig::parse(const tools::YamlConfig & yaml)
   }
   config.vid_pid = yaml.get<std::string>("vid_pid");
   config.upside_down = yaml.get("camera_upside_down", config.upside_down);
+  config.software_trigger = yaml.get("software_trigger", config.software_trigger);
   return config;
 }
 
@@ -53,7 +54,7 @@ Camera::Camera(const CameraConfig & config) : upside_down_(config.upside_down)
 #ifdef DUST_ENABLE_HIKROBOT
   if (config.name == "hikrobot") {
     camera_ = std::make_unique<HikRobot>(config.exposure_ms, config.gain, config.frame_rate,
-                                         config.vid_pid);
+                                         config.vid_pid, config.software_trigger);
     return;
   }
 #endif
@@ -66,10 +67,24 @@ void Camera::read(cv::Mat & img, std::chrono::steady_clock::time_point & timesta
   // 倒置安装时在采集入口统一旋转，使检测、标定与录像看到同一正向图像；
   // 内参与 R/t_camera2gimbal 必须在同一开关状态下标定。
   if (upside_down_ && !img.empty()) {
-    cv::Mat rotated;
-    cv::rotate(img, rotated, cv::ROTATE_180);
-    img = rotated;
+    if (img.u && img.u->refcount == 1) {
+      cv::flip(img, img, -1);
+    } else {
+      cv::Mat rotated;
+      cv::flip(img, rotated, -1);
+      img = std::move(rotated);
+    }
   }
+}
+
+bool Camera::trigger()
+{
+  return camera_->trigger();
+}
+
+bool Camera::software_trigger_enabled() const
+{
+  return camera_->software_trigger_enabled();
 }
 
 void Camera::stop()

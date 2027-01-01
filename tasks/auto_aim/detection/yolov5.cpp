@@ -1,15 +1,15 @@
 #include "yolov5.hpp"
 
-#include <chrono>
-#include <fmt/chrono.h>
-#include "tools/runtime/yaml_config.hpp"
-
-#include <filesystem>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fmt/chrono.h>
 #include <stdexcept>
 
-#include "tools/image/img_tools.hpp"
 #include "tools/diagnostics/logger.hpp"
+#include "tools/image/img_tools.hpp"
+#include "tools/runtime/yaml_config.hpp"
 
 namespace auto_aim
 {
@@ -53,7 +53,6 @@ YOLOV5::YOLOV5(const YoloV5Config & config, bool debug)
   use_traditional_ = config.use_traditional;
   color_map_ = config.color_map;
   save_path_ = "imgs";
-  std::filesystem::create_directory(save_path_);
 }
 
 std::list<Armor> YOLOV5::parse(double scale, cv::Mat & output, const cv::Mat & bgr_img,
@@ -63,63 +62,56 @@ std::list<Armor> YOLOV5::parse(double scale, cv::Mat & output, const cv::Mat & b
   if (output.type() != CV_32F || output.cols != 22) {
     throw std::runtime_error("YOLOV5 requires FP32 output with 22 columns");
   }
+  // Pre-compute the logit threshold so monotonic sigmoid can be skipped for rejected rows.
+  const float logit_threshold = std::log(score_threshold_ / (1.0F - score_threshold_));
+  const float inv_scale = static_cast<float>(1.0 / scale);
+
   // for each row: xywh + classess
   std::vector<int> color_ids, num_ids;
   std::vector<float> confidences;
   std::vector<cv::Rect> boxes;
   std::vector<std::vector<cv::Point2f>> armors_key_points;
   for (int r = 0; r < output.rows; r++) {
-    double score = output.at<float>(r, 8);
-    score = sigmoid(score);
+    const float * row = output.ptr<float>(r);
+    const float raw_score = row[8];
+    if (raw_score < logit_threshold)
+      continue;
 
+    const float score = static_cast<float>(sigmoid(raw_score));
     if (score < score_threshold_)
       continue;
 
-    std::vector<cv::Point2f> armor_key_points;
+    // 颜色和类别独热向量
+    const int color_id = static_cast<int>(std::max_element(row + 9, row + 13) - (row + 9));
+    const int class_id = static_cast<int>(std::max_element(row + 13, row + 22) - (row + 13));
 
-    //颜色和类别独热向量
-    cv::Mat color_scores = output.row(r).colRange(9, 13);     //color
-    cv::Mat classes_scores = output.row(r).colRange(13, 22);  //num
-    cv::Point class_id, color_id;
-    int _class_id, _color_id;
-    double score_color, score_num;
-    cv::minMaxLoc(classes_scores, NULL, &score_num, NULL, &class_id);
-    cv::minMaxLoc(color_scores, NULL, &score_color, NULL, &color_id);
-    _class_id = class_id.x;
-    _color_id = color_id.x;
-
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 0) / scale, output.at<float>(r, 1) / scale));
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 6) / scale, output.at<float>(r, 7) / scale));
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 4) / scale, output.at<float>(r, 5) / scale));
-    armor_key_points.push_back(
-      cv::Point2f(output.at<float>(r, 2) / scale, output.at<float>(r, 3) / scale));
+    std::vector<cv::Point2f> armor_key_points{
+      {row[0] * inv_scale, row[1] * inv_scale},
+      {row[6] * inv_scale, row[7] * inv_scale},
+      {row[4] * inv_scale, row[5] * inv_scale},
+      {row[2] * inv_scale, row[3] * inv_scale},
+    };
 
     float min_x = armor_key_points[0].x;
     float max_x = armor_key_points[0].x;
     float min_y = armor_key_points[0].y;
     float max_y = armor_key_points[0].y;
 
-    for (int i = 1; i < armor_key_points.size(); i++) {
-      if (armor_key_points[i].x < min_x)
-        min_x = armor_key_points[i].x;
-      if (armor_key_points[i].x > max_x)
-        max_x = armor_key_points[i].x;
-      if (armor_key_points[i].y < min_y)
-        min_y = armor_key_points[i].y;
-      if (armor_key_points[i].y > max_y)
-        max_y = armor_key_points[i].y;
+    for (std::size_t i = 1; i < armor_key_points.size(); i++) {
+      min_x = std::min(min_x, armor_key_points[i].x);
+      max_x = std::max(max_x, armor_key_points[i].x);
+      min_y = std::min(min_y, armor_key_points[i].y);
+      max_y = std::max(max_y, armor_key_points[i].y);
     }
 
-    cv::Rect rect(min_x, min_y, max_x - min_x, max_y - min_y);
+    cv::Rect rect(static_cast<int>(min_x), static_cast<int>(min_y),
+                  static_cast<int>(max_x - min_x), static_cast<int>(max_y - min_y));
 
-    color_ids.emplace_back(_color_id);
-    num_ids.emplace_back(_class_id);
+    color_ids.emplace_back(color_id);
+    num_ids.emplace_back(class_id);
     boxes.emplace_back(rect);
     confidences.emplace_back(score);
-    armors_key_points.emplace_back(armor_key_points);
+    armors_key_points.emplace_back(std::move(armor_key_points));
   }
 
   std::vector<int> indices;
@@ -136,7 +128,6 @@ std::list<Armor> YOLOV5::parse(double scale, cv::Mat & output, const cv::Mat & b
     armors.back().color = color_map_[color_ids[i]];
   }
 
-  tmp_img_ = bgr_img;
   for (auto it = armors.begin(); it != armors.end();) {
     if (!check_name(*it)) {
       it = armors.erase(it);
@@ -214,6 +205,9 @@ void YOLOV5::draw_detections(const cv::Mat & img, const std::list<Armor> & armor
 
 void YOLOV5::save(const Armor & armor) const
 {
+  if (tmp_img_.empty())
+    return;
+  std::filesystem::create_directory(save_path_);
   auto file_name = fmt::format("{:%Y-%m-%d_%H-%M-%S}", std::chrono::system_clock::now());
   auto img_path = fmt::format("{}/{}_{}.jpg", save_path_, armor.name, file_name);
   cv::imwrite(img_path, tmp_img_);

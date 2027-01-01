@@ -8,11 +8,13 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <list>
 #include <mutex>
 #include <optional>
 #include <opencv2/core.hpp>
 #include <thread>
+#include <vector>
 
 #include "tasks/auto_aim/model/armor.hpp"
 #include "yolo.hpp"
@@ -70,6 +72,9 @@ struct Detection
 class MultiThreadDetector
 {
 public:
+  using InferenceStartCallback =
+    std::function<void(std::chrono::steady_clock::time_point started_at)>;
+
   explicit MultiThreadDetector(const std::string & config_path, bool keep_source = false);
   explicit MultiThreadDetector(const YoloConfig & config, bool keep_source = false);
   ~MultiThreadDetector();
@@ -96,6 +101,12 @@ public:
     return keep_source_.load();
   }
 
+  void set_inference_start_callback(InferenceStartCallback callback)
+  {
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    inference_start_callback_ = std::move(callback);
+  }
+
   std::size_t request_capacity() const;
   DetectorDropCounts drop_counts() const;
 
@@ -103,6 +114,7 @@ private:
   struct CapturedFrame
   {
     cv::Mat image;
+    std::optional<NetDetector::PreparedInput> prepared;
     std::chrono::steady_clock::time_point timestamp;
     cv::Rect net_roi;
     std::optional<cv::Rect> light_roi;
@@ -141,6 +153,7 @@ private:
   std::mutex frame_mutex_;
   std::condition_variable frame_ready_;
   std::optional<CapturedFrame> latest_frame_;
+  std::vector<NetDetector::InputBuffer> staging_pool_;
   bool frame_closed_ = false;
   std::mutex pending_mutex_;
   std::condition_variable pending_ready_;
@@ -151,6 +164,8 @@ private:
   std::atomic<uint64_t> skipped_busy_{0};
   std::atomic<uint64_t> skipped_empty_{0};
   std::atomic<uint64_t> skipped_error_{0};
+  std::mutex callback_mutex_;
+  InferenceStartCallback inference_start_callback_;
   std::thread worker_;
   std::thread dispatcher_;
 };

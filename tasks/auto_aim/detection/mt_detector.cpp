@@ -45,15 +45,46 @@ SubmitResult MultiThreadDetector::submit(cv::Mat image,
     return {SubmitStatus::closed, 0};
 
   const auto started = std::chrono::steady_clock::now();
-  CapturedFrame frame{std::move(image), timestamp, net_roi, light_roi, std::move(q), capture_ms};
+  // Pre-resize in parallel with active GPU inference using a recycled staging buffer.
+  std::optional<NetDetector::PreparedInput> prepared;
+  if (!image.empty()) {
+    NetDetector::InputBuffer staging;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      if (frame_closed_)
+        return {SubmitStatus::closed, 0};
+      if (!staging_pool_.empty()) {
+        staging = std::move(staging_pool_.back());
+        staging_pool_.pop_back();
+      }
+    }
+    try {
+      prepared = yolo_.prepare_input(image, staging, net_roi, false);
+    } catch (...) {
+      // Leave prepared empty so dispatch_loop surfaces the error via skipped_error.
+      if (!staging.data.empty()) {
+        std::lock_guard<std::mutex> lock(frame_mutex_);
+        if (staging_pool_.size() < 4)
+          staging_pool_.push_back(std::move(staging));
+      }
+    }
+  }
+
+  CapturedFrame frame{std::move(image), std::move(prepared), timestamp, net_roi, light_roi,
+                      std::move(q),     capture_ms};
   {
     std::lock_guard<std::mutex> lock(frame_mutex_);
     if (frame_closed_)
       return {SubmitStatus::closed, 0};
     frame.submit_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    if (latest_frame_)
+    if (latest_frame_) {
       dropped_overwritten_.fetch_add(1);
+      if (latest_frame_->prepared && !latest_frame_->prepared->input_buf.data.empty() &&
+          staging_pool_.size() < 4) {
+        staging_pool_.push_back(std::move(latest_frame_->prepared->input_buf));
+      }
+    }
     latest_frame_ = std::move(frame);
   }
   frame_ready_.notify_one();
@@ -93,6 +124,7 @@ void MultiThreadDetector::close()
   }
   delivery_.close();
   frame_ready_.notify_all();
+  yolo_.notify_slot_waiters();
 }
 
 void MultiThreadDetector::join()
@@ -136,6 +168,11 @@ Detection MultiThreadDetector::skipped_detection(uint64_t sequence,
 void MultiThreadDetector::dispatch_loop()
 {
   while (true) {
+    // Wait for a free inference slot before popping latest_frame_, so newer frames can
+    // overwrite stale ones while inference is busy instead of being dropped and idling the device.
+    if (!yolo_.wait_for_slot([this] { return !accepting_.load(); }))
+      break;
+
     CapturedFrame frame;
     {
       std::unique_lock<std::mutex> lock(frame_mutex_);
@@ -161,11 +198,27 @@ void MultiThreadDetector::dispatch_loop()
 
     try {
       const auto inference_started = std::chrono::steady_clock::now();
-      auto ticket = yolo_.try_start_async(frame.image, frame.net_roi, false);
+      NetDetector::TicketPtr ticket;
+      if (frame.prepared) {
+        ticket = yolo_.try_start_async(*frame.prepared);
+        if (!frame.prepared->input_buf.data.empty()) {
+          std::lock_guard<std::mutex> lock(frame_mutex_);
+          if (staging_pool_.size() < 4)
+            staging_pool_.push_back(std::move(frame.prepared->input_buf));
+        }
+      } else {
+        ticket = yolo_.try_start_async(frame.image, frame.net_roi, false);
+      }
       if (!ticket) {
         skipped_busy_.fetch_add(1);
         delivery_.cancel(sequence);
         continue;
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        if (inference_start_callback_)
+          inference_start_callback_(inference_started);
       }
 
       ++next_sequence_;
@@ -244,11 +297,15 @@ void MultiThreadDetector::worker_loop()
                                  detection.inference_wait_ms;
       if (keep_source_.load())
         detection.source = yolo_.source(pending.ticket);
+      // Release the inference slot as soon as postprocessing finishes so dispatch can reuse it.
+      pending.ticket.reset();
     } catch (const std::exception & e) {
+      pending.ticket.reset();
       detection.inferred = false;
       tools::logger()->warn("[MultiThreadDetector] postprocess failed for sequence {}: {}",
                             pending.sequence, e.what());
     } catch (...) {
+      pending.ticket.reset();
       detection.inferred = false;
       tools::logger()->warn("[MultiThreadDetector] postprocess failed for sequence {}",
                             pending.sequence);
